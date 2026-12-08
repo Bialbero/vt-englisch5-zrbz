@@ -430,7 +430,7 @@ function readFile(input, cb) {
   const f = input.files[0]; if (!f) return;
   const r = new FileReader(); r.onload = () => { try { cb(JSON.parse(r.result)); } catch (e) { toast("Die Datei konnte nicht gelesen werden."); } input.value = ""; }; r.readAsText(f);
 }
-function unitPill() { const u = S.units.find(x => x.unit === curUnit()); $("#unitPill").textContent = `Unit ${curUnit()}${u ? ": " + u.title : ""}`; }
+function unitPill() { if (!pool().length) { $("#unitPill").textContent = "noch nichts freigegeben"; return; } const u = S.units.find(x => x.unit === curUnit()); $("#unitPill").textContent = `Unit ${curUnit()}${u ? ": " + u.title : ""}`; }
 
 // ===================================================================== Reiter
 let TAB = "today";
@@ -455,6 +455,11 @@ function renderToday() {
   inSession = false;
   const fin = total && done === total && !P.queue.length;
   if (!TEACHER && !S.profile.name) return askName(el);
+  if (!pool().length && !total) {
+    el.innerHTML = `<h2>Deine Vokabeln für heute${!TEACHER ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
+      <div class="card"><p style="margin:0">${TEACHER ? "Noch sind keine Vokabeln freigegeben. Gib sie im Reiter <b>Vokabelliste</b> frei („bis hier“, „bis Seitenende“ oder „ganzen Abschnitt“)." : "Noch sind keine Vokabeln freigegeben. Sobald deine Lehrkraft die ersten Vokabeln freigibt, erscheinen sie hier automatisch."}</p></div>`;
+    return;
+  }
   el.innerHTML = `
     <h2>${fin ? "Geschafft für heute!" : "Deine Vokabeln für heute"}${!TEACHER ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
     <p class="muted">${deDate(P.date)}</p>
@@ -916,7 +921,7 @@ function applyPackage(d, silent) {
     if (Array.isArray(d.verbs) && d.verbs.length) S.verbs = d.verbs.filter(v => v && v.id && v.inf && v.past && v.pp);
     trackRelease();
     S.pkgVersion = Math.max(S.pkgVersion, d.version || 0);
-    save(); toast(`Update eingespielt: ${n} Vokabeln, Lernstand bis „${(byId(S.marker) || {}).en || "?"}“.`); return true;
+    save(); toast(pool().length ? `Update eingespielt: ${n} Vokabeln, Lernstand bis „${(byId(S.marker) || {}).en || "?"}“.` : "Noch keine Vokabeln freigegeben."); return true;
   }
   if (d && d.type === "fortschritt") {
     if (TEACHER) Object.assign(S, d.state);
