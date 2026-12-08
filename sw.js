@@ -1,7 +1,7 @@
 // Offline-Unterstützung: App aus dem Zwischenspeicher, Update-Datei immer frisch aus dem Netz
 // Klasse 5 und 6 liegen auf derselben Internet-Adresse: jede Klasse nutzt und löscht nur ihren eigenen Zwischenspeicher
 const PREFIX = "vt-k5-";
-const CACHE = PREFIX + "1796740635";
+const CACHE = PREFIX + "1796740769";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 const mine = k => k.startsWith(PREFIX) || ("5" === "6" && /^vokabeltrainer-\d+$/.test(k));   // alte Namen gehörten zu Klasse 6
 
