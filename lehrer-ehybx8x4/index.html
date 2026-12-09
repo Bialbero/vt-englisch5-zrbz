@@ -30749,7 +30749,7 @@ const KEY = TEACHER ? "vt-lehrer-jahrgang-" + (COHORT || "x") : "";
 let mem = null;
 function store(v) { try { if (v === undefined) return localStorage.getItem(KEY); localStorage.setItem(KEY, v); } catch (e) { if (v === undefined) return mem; mem = v; } }
 function fresh() { return { idv: 2, units: [], markers: {}, verbMarkers: {}, cards: {}, vcards: {}, rel: {}, boost: 1, days: {}, vsess: null, tests: [], tstat: {}, pkgVersion: 0, log: {}, lastReport: null,
-  settings: { perDay: 20, oldPerDay: 10, updateUrl: "", v: 3, verbsPerDay: 2, verbMax: 10, includePast: true }, profile: { name: "" }, reports: {} }; }
+  settings: { perDay: 20, oldPerDay: 10, updateUrl: "", v: 3, verbsPerDay: 2, verbMax: 10, includePast: true }, profile: { name: "" }, reports: {}, contacts: [], myTeacher: null }; }
 
 // Übernahme alter Lernstände (eine App je Klasse, IDs ohne Klassenstufe) in das neue Format
 function migrate(s, g, keepVersion) {
@@ -30792,6 +30792,7 @@ for (const u of BUILTIN) { const i = S.units.findIndex(x => x.unit === u.unit); 
 if (!S.log) S.log = {};
 if (!S.markers) S.markers = {};
 if (!S.verbMarkers) S.verbMarkers = {};
+if (!Array.isArray(S.contacts)) S.contacts = [];
 if (S.settings.includePast === undefined) S.settings.includePast = true;
 if (TEACHER) S.jahrgang = COHORT;
 // Schuljahreswechsel (01.09.): Die Listen der neuen Klassenstufe starten ohne Freigabe (Vokabeln und Verben).
@@ -31725,7 +31726,7 @@ function exportHandover() {
   const d = {type: "uebergabe", v: 1, jahrgang: COHORT, klasse: curGrade(), created: new Date().toISOString(),
     markers: Object.fromEntries(Object.entries(S.markers).filter(([k]) => keys.has(k))), verbMarkers: Object.fromEntries(Object.entries(S.verbMarkers).filter(([k]) => listGrades().includes(+k))),
     settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false},
-    custom, reports: S.reports};
+    custom, reports: S.reports, contacts: pubContacts()};
   download(`uebergabe-klasse${curGrade()}-jahrgang${COHORT}-${today()}.json`, d);
   toast(`Übergabe-Datei für Klasse ${curGrade()} (Jahrgang ${COHORT}) gespeichert: ${releaseSummary()}.`, 8000);
 }
@@ -31737,6 +31738,7 @@ async function importHandover(d) {
   S.markers = Object.assign(Object.fromEntries(Object.entries(S.markers).filter(([k]) => k.startsWith("u") && !(k in (d.markers || {})))), d.markers || {});
   S.verbMarkers = Object.assign({}, d.verbMarkers || {});
   if (d.settings) Object.assign(S.settings, d.settings);
+  if (Array.isArray(d.contacts)) S.contacts = mergeContacts(S.contacts, d.contacts.filter(c => !ownContact() || c.id !== ownContact().id));
   for (const [n, r] of Object.entries(d.reports || {})) { const o = S.reports[n]; if (!o || o.created <= r.created) S.reports[n] = r; }
   trackRelease(); save(); toast(`Übergabe übernommen – ${releaseSummary()}. Für die Handys: Update-Datei erstellen.`, 8000); return true;
 }
@@ -31772,6 +31774,7 @@ function applyPackage(d, silent) {
       // eigene, noch nicht veröffentlichte Listen der Lehrkraft behalten ihre Freigabe
       if (d.markers) S.markers = Object.assign(Object.fromEntries(Object.entries(S.markers).filter(([k]) => k.startsWith("u") && !(k in d.markers) && TEACHER)), d.markers);
       if (d.verbMarkers) S.verbMarkers = Object.assign({}, d.verbMarkers);
+      if (Array.isArray(d.contacts)) S.contacts = TEACHER ? mergeContacts(S.contacts, d.contacts.filter(c => !ownContact() || c.id !== ownContact().id)) : d.contacts;
     } else {
       if (!keepBuiltin) { S.units = S.units.filter(u => uGrade(u.unit) !== g0); applyUnits(d.units || [], g0); }
       if (d.marker) S.markers[g0] = d.marker === NONE || /^k\d+-/.test(d.marker) ? d.marker : `k${g0}-${d.marker}`;
@@ -31817,8 +31820,19 @@ function renderData() {
       <div class="row"><button class="b" id="pk">Update-Datei erstellen</button></div><div id="pkt"></div>
     </div>
 
-    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Übergabe an eine Kollegin / einen Kollegen</h3>
-      <p>Bei einem Lehrerwechsel: Die Übergabe-Datei enthält für Klasse ${curGrade()} (Jahrgang ${COHORT}) <b>alle Freigaben</b> (Buchlisten aller Klassenstufen, Verben, eigene Listen samt Vokabeln), die Einstellungen und die eingelesenen Lernberichte. Die Kollegin wählt in ihrer Lehrer-App dieselbe Klassenstufe und spielt die Datei unter „Neue Vokabeln einspielen → Datei wählen“ ein.</p>
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Mein Kontakt für Lernberichte</h3>
+      ${(() => { const o = ownContact() || {}, live = o.name && !o.removed;
+        return `<p>Schüler können ihren Bericht dann mit einem Tipp an dich schicken (sie wählen einmal „Meine Lehrkraft“). Gilt für alle Klassenstufen auf diesem Gerät und geht mit der nächsten Update-Datei an die Schüler.${live ? ` <b>Zurzeit angeboten:</b> ${esc(o.name)} – ${esc(channelsOf(o))}.` : o.removed ? " <b>Zurzeit nicht angeboten.</b>" : ""}</p>
+      <p style="color:var(--bad);font-size:14.5px"><b>Achtung:</b> Die Angaben stehen in der öffentlichen Update-Datei und sind für die Schüler sichtbar. Nie die private Adresse oder Nummer eintragen – nur eine Weiterleitungs-Adresse, einen Signal-Benutzernamen-Link oder die Nummer eines Zweit-/Diensthandys. Wird ein Kontakt zugespammt: hier ändern bzw. „nicht mehr anbieten“ und eine neue Update-Datei veröffentlichen.</p>
+      <div class="row"><label class="grow">Name, wie die Schüler dich kennen<br><input type="text" id="kn" value="${esc(o.name || "")}" placeholder="z. B. Frau Müller"></label></div>
+      <div class="row" style="margin-top:8px"><label class="grow">E-Mail (Weiterleitungs-Adresse, empfohlen)<br><input type="text" id="km" value="${esc(o.email || "")}" placeholder="z. B. vokabeln.mueller@schule.de"></label></div>
+      <div class="row" style="margin-top:8px"><label class="grow">Signal-Link (optional) – in Signal: Einstellungen → Profil → Benutzername → QR-Code/Link → Link kopieren. Die Telefonnummer bleibt verborgen.<br><input type="text" id="ks" value="${esc(o.signal || "")}" placeholder="https://signal.me/#eu/…"></label></div>
+      <div class="row" style="margin-top:8px"><label class="grow">WhatsApp-Nummer (optional, nur Zweit-/Diensthandy – die Nummer ist für alle Schüler sichtbar)<br><input type="text" id="kw" value="${esc(o.whatsapp || "")}" placeholder="+49 …"></label></div>
+      <div class="row" style="margin-top:10px"><button class="b" id="ksave">Kontakt speichern</button>${live ? `<button class="b sec" id="koff">Nicht mehr anbieten</button>` : ""}</div>`; })()}
+      ${(() => { const others = liveContacts().filter(c => !ownContact() || c.id !== ownContact().id);
+        return others.length ? `<h3>Weitere Kontakte in diesem Jahrgang</h3><table><tbody>${others.map(c => `<tr><td><b>${esc(c.name)}</b></td><td class="muted">${esc(channelsOf(c))}</td><td class="r"><button class="mini" data-kdel="${esc(c.id)}">entfernen</button></td></tr>`).join("")}</tbody></table><p class="muted">Kommen über die Update-Dateien der Kollegen. „Entfernen“ z. B. wenn jemand die Schule verlassen hat.</p>` : ""; })()}
+    </div>
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Übergabe an eine Kollegin / einen Kollegen</h3>      <p>Bei einem Lehrerwechsel: Die Übergabe-Datei enthält für Klasse ${curGrade()} (Jahrgang ${COHORT}) <b>alle Freigaben</b> (Buchlisten aller Klassenstufen, Verben, eigene Listen samt Vokabeln), die Einstellungen und die eingelesenen Lernberichte. Die Kollegin wählt in ihrer Lehrer-App dieselbe Klassenstufe und spielt die Datei unter „Neue Vokabeln einspielen → Datei wählen“ ein.</p>
       <div class="row"><button class="b sec" id="ho">Übergabe-Datei erstellen</button></div>
     </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Tägliches Training</h3>
@@ -31859,14 +31873,27 @@ function renderData() {
   $("#fi").onchange = () => readFile($("#fi"), take);
   $("#tab").onclick = () => { let d; try { d = JSON.parse($("#ta").value); } catch (e) { toast("Der Text ist kein gültiges JSON."); return; } take(d); };
   $("#ho").onclick = exportHandover;
-  $("#pk").onclick = () => {
+  $("#ksave").onclick = async () => {
+    const o = ownContact() || {}, c = {id: o.id || "k" + Math.random().toString(36).slice(2, 10), name: $("#kn").value.trim(), email: $("#km").value.trim(), signal: $("#ks").value.trim(), whatsapp: $("#kw").value.trim(), t: Date.now()};
+    if (!c.name) { toast("Bitte einen Namen eintragen."); return; }
+    if (!c.email && !c.signal && !c.whatsapp) { toast("Bitte mindestens einen Weg eintragen (E-Mail, Signal oder WhatsApp)."); return; }
+    if (c.email && !validMail(c.email)) { toast("Die E-Mail-Adresse sieht nicht gültig aus."); return; }
+    if (c.signal && !validSignal(c.signal)) { toast("Der Signal-Link muss mit https://signal.me/# beginnen (in Signal unter Profil → Benutzername → Link)."); return; }
+    if (c.whatsapp && waNum(c.whatsapp).length < 8) { toast("Die WhatsApp-Nummer sieht nicht gültig aus (mit Ländervorwahl, z. B. +49 …)."); return; }
+    if (!await ask(`Kontakt für Lernberichte speichern?\n\n${c.name}: ${channelsOf(c)}\n\nEr ist nach der nächsten Update-Datei für die Schüler sichtbar (geöffnet: Klasse ${curGrade()}, Jahrgang ${COHORT}; gilt auch für andere Klassenstufen auf diesem Gerät).${c.whatsapp ? "\n\nHinweis: Die WhatsApp-Nummer sehen alle Schüler." : ""}`)) return;
+    lsSet(OWN_KEY, JSON.stringify(c)); renderData(); toast("Kontakt gespeichert. Für die Handys: Update-Datei erstellen.", 6000);
+  };
+  const ko = $("#koff"); if (ko) ko.onclick = async () => { if (!await ask("Deinen Kontakt nicht mehr anbieten? Die Schüler sehen ihn nach der nächsten Update-Datei nicht mehr.")) return;
+    lsSet(OWN_KEY, JSON.stringify(Object.assign(ownContact() || {}, {removed: true, t: Date.now()}))); renderData(); };
+  el.querySelectorAll("[data-kdel]").forEach(b => b.onclick = async () => { const c = liveContacts().find(x => x.id === b.dataset.kdel); if (!c || !await ask(`Kontakt „${c.name}“ für Jahrgang ${COHORT} entfernen?`)) return;
+    S.contacts = mergeContacts(S.contacts, [Object.assign({}, c, {removed: true, t: Date.now()})]); save(); renderData(); });  $("#pk").onclick = () => {
     const v = Math.max(Date.now(), S.pkgVersion + 1);
     // nur freigegebene Vokabeln verschicken (alle Listen bis zur geöffneten Klassenstufe) – künftige bleiben in der Lehrer-Version
     const rel = new Set(listGrades().flatMap(released).map(e => e.id));
     const units = S.units.filter(u => uGrade(u.unit) <= curGrade()).map(u => isCustomUnit(u.unit) ? u : {...u, entries: u.entries.filter(e => rel.has(e.id))}).filter(u => u.entries.length);   // eigene Listen vollständig, Freigabe regelt der Marker
     const pick = o => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== undefined && (k.startsWith("u") ? units.some(u => "u" + u.unit === k) : listGrades().includes(+k))));
     const pkg = {type: "vokabel-update", v: 2, jahrgang: COHORT, klasse: curGrade(), version: v, created: new Date().toISOString(), markers: pick(S.markers), verbMarkers: pick(S.verbMarkers),
-      settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false}, units};
+      settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false}, units, contacts: pubContacts()};
     S.pkgVersion = v; save();
     const txt = download(`vokabel-update-jahrgang${COHORT}.json`, pkg);
     $("#pkt").innerHTML = `<p class="muted" style="margin-top:10px">Falls kein Download startet: Text kopieren und auf dem Handy unter „Text einfügen“ übernehmen.</p><button class="b sec" id="cp">Text kopieren</button>`;
@@ -31890,9 +31917,14 @@ function renderDataStudent() {
       <div class="row"><button class="b sec" id="mt">${MIC} Test starten und „hello“ sagen</button></div>
       <table style="margin-top:10px"><tbody id="diag"></tbody></table>
     </div>
-    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Lernbericht (freiwillig)</h3>
-      <p class="muted">Schickt deinen Lernstand per WhatsApp oder E-Mail an deine Lehrkraft bzw. deine Eltern – mit einer Liste aller Tage ${S.lastReport ? `seit dem letzten Bericht (${deDate(S.lastReport)})` : "seit du mit der App übst"}.</p>
-      <div class="row"><input type="text" id="pn" class="grow" value="${esc(S.profile.name)}" aria-label="Dein Name" placeholder="Dein Name"><button class="b" id="rep">Bericht senden</button></div>
+    <div class="card" id="repCard" style="margin-top:14px"><h3 style="margin-top:0">Lernbericht (freiwillig)</h3>
+      <p class="muted">Schickt deinen Lernstand an deine Lehrkraft bzw. deine Eltern – mit einer Liste aller Tage ${S.lastReport ? `seit dem letzten Bericht (${deDate(S.lastReport)})` : "seit du mit der App übst"}.</p>
+      <div class="row"><input type="text" id="pn" class="grow" value="${esc(S.profile.name)}" aria-label="Dein Name" placeholder="Dein Name"></div>
+      ${(() => { const cs = liveContacts(), me = cs.find(c => c.id === S.myTeacher); if (!cs.length) return "";
+        return `<div class="row" style="margin-top:10px"><label class="grow">Meine Lehrkraft<br><select id="tsel"><option value="">bitte wählen</option>${cs.map(c => `<option value="${esc(c.id)}"${c.id === S.myTeacher ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label></div>
+          ${me ? `<div class="row" style="margin-top:10px">${me.email ? `<button class="b" data-send="mail">Per E-Mail an ${esc(me.name)}</button>` : ""}${me.signal ? `<button class="b" data-send="signal">Per Signal</button>` : ""}${me.whatsapp ? `<button class="b" data-send="wa">Per WhatsApp</button>` : ""}</div>
+          <p class="muted" style="margin:6px 0 0">Die Nachricht ist schon fertig – du musst sie nur noch absenden.${me.signal ? " Bei Signal wird sie kopiert: im Chat einfügen und senden." : ""}</p>` : ""}`; })()}
+      <div class="row" style="margin-top:10px"><button class="b${liveContacts().length ? " sec" : ""}" id="rep">${liveContacts().length ? "Anders teilen (z. B. an Eltern)" : "Bericht senden"}</button></div>
       <details style="margin-top:10px"><summary>Vorschau</summary><pre style="white-space:pre-wrap;font:14px/1.45 Nunito,'Segoe UI',sans-serif;margin:8px 0 0">${esc(reportText(buildReport()))}</pre></details>
     </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Lernfortschritt sichern</h3>
@@ -31902,12 +31934,72 @@ function renderDataStudent() {
   diag();
   $("#up").onclick = () => checkUpdate(true);
   $("#rep").onclick = () => { const n = $("#pn").value.trim(); if (n) { S.profile.name = n; save(); } sendReport(); };
+  $("#pn").onchange = () => { const n = $("#pn").value.trim(); if (n) { S.profile.name = n; save(); prepMessage(); } };
+  const ts = $("#tsel"); if (ts) ts.onchange = () => { S.myTeacher = ts.value || null; save(); renderDataStudent(); $("#repCard").scrollIntoView({block: "center"}); };
+  document.querySelectorAll("[data-send]").forEach(b => b.onclick = () => { const n = $("#pn").value.trim(); if (n && n !== S.profile.name) { S.profile.name = n; save(); prepMessage().then(() => toast("Name übernommen – bitte noch einmal tippen.")); return; } sendVia(b.dataset.send); });
+  prepMessage();
   $("#mt").onclick = () => listen("en", $("#mt"), alts => { toast("Erkannt: „" + alts[0] + "“ – das Mikrofon funktioniert."); diag(alts[0]); });
   $("#fi").onchange = () => readFile($("#fi"), d => { applyPackage(d); renderDataStudent(); unitPill(); });
   $("#bk").onclick = () => { const txt = download(`vokabeltrainer-sicherung-${today()}.json`, {type: "fortschritt", state: S});
     $("#bkt").innerHTML = `<button class="b sec" id="cp2" style="margin-top:10px">Text kopieren</button>`;
     $("#cp2").onclick = async () => { try { await navigator.clipboard.writeText(txt); toast("Kopiert."); } catch (e) { toast("Kopieren nicht möglich."); } }; };
 }
+// ===================================================================== Kontakte der Lehrkräfte für Lernberichte
+// Jede Lehrkraft trägt auf ihrem Gerät einen Kontakt ein (E-Mail-Weiterleitung, Signal-Benutzernamen-Link, WhatsApp-Zweitnummer).
+// Er geht mit der Update-Datei an die Schüler. Entfernte Kontakte bleiben als „removed“ mit Zeitstempel, damit sie nicht wiederkommen.
+const OWN_KEY = "vt-lehrer-kontakt";
+const ownContact = () => { try { return JSON.parse(lsGet(OWN_KEY) || "null"); } catch (e) { return null; } };
+function mergeContacts(...lists) {
+  const m = new Map();
+  for (const l of lists) for (const c of l || []) if (c && c.id) { const o = m.get(c.id); if (!o || (c.t || 0) >= (o.t || 0)) m.set(c.id, c); }
+  return [...m.values()];
+}
+const pubContacts = () => mergeContacts(S.contacts, TEACHER && ownContact() ? [ownContact()] : []);
+const liveContacts = () => (TEACHER ? pubContacts() : S.contacts || []).filter(c => !c.removed && c.name && (c.email || c.signal || c.whatsapp)).sort((a, b) => a.name.localeCompare(b.name));
+const waNum = s => String(s || "").replace(/[^\d+]/g, "").replace(/^\+/, "").replace(/^00/, "").replace(/^0/, "49");
+const validMail = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s || "");
+const validSignal = s => /^https:\/\/signal\.me\/#/.test(s || "");
+const channelsOf = c => [c.email && "E-Mail", c.signal && "Signal", c.whatsapp && "WhatsApp"].filter(Boolean).join(", ");
+
+// ---------------------------------------------------------------- Berichtsdaten im Nachrichtentext (für Versand ohne Datei-Anhang)
+const b64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+async function packReport(r) {
+  const json = JSON.stringify(r);
+  try {
+    const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
+    return "VT1z:" + b64(new Uint8Array(buf));
+  } catch (e) { return "VT1:" + b64(new TextEncoder().encode(json)); }
+}
+async function unpackReports(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/VT1(z?):([A-Za-z0-9+/=\s]+)/g)) {
+    try {
+      const bin = Uint8Array.from(atob(m[2].replace(/\s+/g, "")), c => c.charCodeAt(0));
+      const txt = m[1] ? await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text() : new TextDecoder().decode(bin);
+      out.push(JSON.parse(txt));
+    } catch (e) {}
+  }
+  return out;
+}
+const messageOf = async r => `${reportText(r)}\n\n--- Daten für die Lehrer-App (bitte nicht ändern) ---\n${await packReport(r)}\n--- Ende ---`;
+let MSG = null;   // vorbereitete Nachricht (Versand muss direkt beim Antippen passieren, sonst blockiert der Browser)
+async function prepMessage() { const r = buildReport(); MSG = {r, body: await messageOf(r)}; }
+function sendVia(kind) {
+  const c = liveContacts().find(x => x.id === S.myTeacher);
+  if (!S.profile.name) { toast("Bitte zuerst deinen Namen eintragen."); $("#pn")?.focus(); return; }
+  if (!c || !MSG) { toast("Bitte zuerst deine Lehrkraft wählen."); return; }
+  const {r, body} = MSG, subj = `Lernbericht ${r.name} (${deDate(r.today)})`;
+  if (kind === "mail") location.href = `mailto:${c.email}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`;
+  else if (kind === "wa") window.open(`https://wa.me/${waNum(c.whatsapp)}?text=${encodeURIComponent(body)}`, "_blank");
+  else if (kind === "signal") {
+    // Signal kann keinen Text vorgeben: Bericht kopieren, dann den Chat öffnen
+    try { navigator.clipboard.writeText(body); } catch (e) {}
+    window.open(c.signal, "_blank");
+    toast("Der Bericht ist kopiert. Im Signal-Chat lange ins Textfeld tippen → Einfügen → Senden.", 12000);
+  }
+  S.lastReport = r.today; save();
+}
+
 // ===================================================================== Lernbericht (Schüler → PC)
 function askName(el) {
   el.innerHTML = `<h2>Willkommen!</h2><div class="card"><p>Wie heißt du? Der Name erscheint nur in deinem Lernbericht – den schickst du freiwillig, wenn du möchtest.</p>
@@ -31982,6 +32074,7 @@ function reportText(r) {
     `Stand: ${s.sure} von ${s.total} Vokabeln sicher, ${s.learning} im Lernen, ${s.wrong} falsch${s.vTot ? ` · Verben: ${s.vSure} von ${s.vTot} sicher` : ""}`].join("\n");
 }
 async function sendReport() {
+  if (!TEACHER && TAB !== "data" && liveContacts().length) { show("data"); $("#repCard")?.scrollIntoView({block: "center"}); return; }   // Versand an die Lehrkraft im Bereich „Lernbericht“
   if (!S.profile.name) { if (TAB !== "data") show("data"); toast("Bitte trage unter „Lernbericht“ deinen Namen ein und tippe dann auf „Bericht senden“."); $("#pn")?.focus(); return; }
   const r = buildReport(), text = reportText(r);
   const json = JSON.stringify(r);
@@ -32000,17 +32093,18 @@ function renderReports() {
   const el = $("#tab-reports"), list = Object.values(S.reports).sort((a, b) => a.name.localeCompare(b.name));
   el.innerHTML = `<h2>Lernberichte</h2>
     <p>Die Schüler schicken ihren Bericht aus der App (Heute → „Bericht senden“ oder Hilfe &amp; Daten). Hier die Dateien einlesen, auch mehrere auf einmal. Pro Name wird der neueste Bericht angezeigt.</p>
-    <div class="row"><label class="b">Berichte einlesen<input type="file" id="rf" accept=".json,application/json" multiple hidden></label></div>
+    <div class="row"><label class="b">Berichte einlesen (Dateien)<input type="file" id="rf" accept=".json,application/json" multiple hidden></label></div>
+    <details style="margin-top:10px"><summary>Bericht aus E-Mail, Signal oder WhatsApp einfügen</summary>
+      <p class="muted" style="margin:6px 0">Die ganze Nachricht kopieren und hier einfügen – auch mehrere Nachrichten auf einmal.</p>
+      <textarea id="rpaste" placeholder="Nachricht(en) hier einfügen"></textarea><button class="b" id="rpgo" style="margin-top:8px">Einlesen</button></details>
     ${!list.length ? `<p class="muted" style="margin-top:14px">Noch keine Berichte eingelesen.</p>` : `
     <div class="card" style="margin-top:14px;padding:6px 12px"><div class="scroll"><table class="stack"><thead><tr><th>Name</th><th>Bericht vom</th><th>zuletzt geübt</th><th class="r">Tage in Folge</th><th class="r">letzte 7 Tage</th><th class="r">sicher</th><th class="r">im Lernen</th><th class="r">falsch</th><th class="r">Tests</th><th class="r">Verben sicher</th><th></th></tr></thead><tbody>
     ${list.map(r => { const s = reportSummary(r), tAvg = s.tests.length ? Math.round(s.tests.reduce((a, t) => a + t.ok / t.n, 0) / s.tests.length * 100) + " %" : "–";
       return `<tr><td data-l="Name"><b>${esc(r.name)}</b></td><td data-l="Bericht vom">${deDate(r.today)}</td><td data-l="zuletzt geübt">${s.last ? deDate(s.last) : "–"}</td><td data-l="Tage in Folge" class="r">${s.streak}</td><td data-l="letzte 7 Tage" class="r">${s.week}</td>
         <td data-l="sicher" class="r">${s.sure}/${s.total}</td><td data-l="im Lernen" class="r">${s.learning}</td><td data-l="falsch" class="r">${s.wrong}</td><td data-l="Tests" class="r">${tAvg}</td><td data-l="Verben sicher" class="r">${s.vSure}/${s.vTot}</td><td><button class="mini" data-r="${esc(r.name)}">Details</button></td></tr>`; }).join("")}
     </tbody></table></div></div><div id="rd"></div>`}`;
-  $("#rf").onchange = async () => {
-    let n = 0;
-    let other = 0;
-    for (const f of $("#rf").files) { try { const r = JSON.parse(await f.text()); if (r.type === "lernbericht" && r.name) {
+  const addReports = list => { let n = 0, other = 0;
+    for (const r of list) { try { if (r && r.type === "lernbericht" && r.name) {
       migrateReport(r, JG.alt_klasse || curGrade());   // Berichte der früheren Einzel-Apps
       if (r.jahrgang && r.jahrgang !== COHORT) { other++; continue; }   // Bericht eines anderen Jahrgangs
       const old = S.reports[r.name], newer = !old || old.created <= r.created;
@@ -32019,6 +32113,8 @@ function renderReports() {
       const keep = newer ? r : old; keep.log = Object.values(log).sort((a, b) => a.d.localeCompare(b.d)); S.reports[r.name] = keep; n++; } } catch (e) {} }
     save(); toast((n ? `${n} Bericht(e) eingelesen.` : "Keine Lernberichte eingelesen.") + (other ? ` ${other} Bericht(e) gehören zu einem anderen Jahrgang – dafür oben die passende Klassenstufe wählen.` : ""), 7000); renderReports();
   };
+  $("#rf").onchange = async () => { const list = []; for (const f of $("#rf").files) { try { list.push(JSON.parse(await f.text())); } catch (e) {} } addReports(list); };
+  $("#rpgo").onclick = async () => { const list = await unpackReports($("#rpaste").value); if (!list.length) { toast("In dem Text wurden keine Berichtsdaten gefunden. Bitte die ganze Nachricht einfügen (mit „VT1…“-Zeile)."); return; } addReports(list); };
   el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => reportDetail(S.reports[b.dataset.r]));
 }
 function reportDetail(r) {
