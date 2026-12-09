@@ -412,11 +412,11 @@ function verbAnswers(v, field) {
   return new Set(base.map(x => norm(x, "en")));
 }
 function checkVerb(v, mode, vals, fields) {
-  fields = fields || (mode === "d3" ? ["inf", "past", "pp"] : ["past", "pp"]);
+  fields = fields || testVerbFields(mode);
   const res = fields.map(f => ({f, ok: f === "de" ? check({de: v.de, deA: v.deA}, "e2d", vals.de || "").ok : verbAnswers(v, f).has(norm(vals[f] || "", "en"))}));
   return {ok: res.every(r => r.ok), res};
 }
-// Im Verbtest: Deutsch gegeben → alle drei Formen; Infinitiv gegeben → Deutsch, simple past, past participle
+// Abfrage und Verbtest: Deutsch gegeben → alle drei Formen; Infinitiv gegeben → Deutsch, simple past, past participle
 const testVerbFields = mode => mode === "d3" ? ["inf", "past", "pp"] : ["de", "past", "pp"];
 const VERB_LABEL = {de: "Deutsch", inf: "Infinitiv", past: "Simple past", pp: "Past participle"};
 
@@ -555,13 +555,13 @@ function renderQuiz(P, ctx = DAILY) {
   const head = `<div class="row" style="justify-content:space-between"><span class="muted">${done} von ${total} geschafft${P.queue.length > total - done ? " · Wiederholungen" : ""}</span><button class="mini" id="pause">Pause</button></div>
     <div class="bar"><i style="width:${done / total * 100}%"></i></div>`;
   if (v) {
-    const fields = it.mode === "d3" ? ["inf", "past", "pp"] : ["past", "pp"];
+    const fields = testVerbFields(it.mode);
     el.innerHTML = head + `<div class="card quiz">
       <div class="badges"><span class="badge verb">Unregelmäßiges Verb</span></div>
-      <div class="muted">${it.mode === "d3" ? "Deutsch → alle drei Formen" : "Infinitiv → simple past und past participle"}</div>
+      <div class="muted">${it.mode === "d3" ? "Deutsch → alle drei Formen" : "Infinitiv → Deutsch, simple past und past participle"}</div>
       <div class="prompt" lang="${it.mode === "d3" ? "de" : "en"}">${it.mode === "d3" ? esc(v.de) : "(to) " + esc(v.inf)}</div>
-      <div class="hint">${it.mode === "d3" ? "&nbsp;" : esc(v.de)}</div>
-      <form id="af" autocomplete="off" class="vform">${fields.map((f, i) => `<label>${VERB_LABEL[f]}<input type="text" id="vf-${f}" lang="en" autocapitalize="off" autocorrect="off" spellcheck="false"${i ? "" : " autofocus"}></label>`).join("")}
+      <div class="hint">&nbsp;</div>
+      <form id="af" autocomplete="off" class="vform">${fields.map((f, i) => `<label>${VERB_LABEL[f]}<input type="text" id="vf-${f}" lang="${f === "de" ? "de" : "en"}" autocapitalize="off" autocorrect="off" spellcheck="false"${i ? "" : " autofocus"}></label>`).join("")}
         <button class="b" id="chk">Prüfen</button></form>
       <div id="fb"></div></div>`;
     $("#pause").onclick = ctx.exit;
@@ -669,7 +669,7 @@ function renderVerbs() {
   const shown = TEACHER ? S.verbs : un;   // Schüler sehen nur freigeschaltete Verben
   const L = S.log[d] || {};
   el.innerHTML = `<h2>Unregelmäßige Verben</h2>
-    <p class="muted">Freiwilliges Zusatztraining: Hier übst du nur die Verben. Abgefragt wird abwechselnd Deutsch → alle drei Formen oder Infinitiv → simple past und past participle.
+    <p class="muted">Freiwilliges Zusatztraining: Hier übst du nur die Verben. Abgefragt wird abwechselnd Deutsch → alle drei Formen oder Infinitiv → Deutsch, simple past und past participle.
       ${N ? ` Im täglichen Vokabeltraining kommen außerdem jeden Tag ${S.settings.verbsPerDay} Verben dran (dazu die falschen vom Vortag).` : ""}</p>
     ${!N ? `<div class="card"><p style="margin:0">Noch sind keine unregelmäßigen Verben freigeschaltet. Sobald in den freigegebenen Vokabeln das erste Verb mit seiner Vergangenheitsform steht (z. B. „(to) tell, simple past: told“), kannst du hier üben – und ab diesem Tag kommen täglich ${S.settings.verbsPerDay} Verben ins Vokabeltraining.</p></div>` : `
     <div class="stats">
