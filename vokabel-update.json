@@ -1,7 +1,13 @@
 {
  "type": "vokabel-update",
+ "v": 2,
+ "jahrgang": 2026,
  "klasse": 5,
  "version": 1796740601000,
- "marker": "-",
+ "created": null,
+ "markers": {
+  "5": "-"
+ },
+ "verbMarkers": {},
  "units": []
 }
