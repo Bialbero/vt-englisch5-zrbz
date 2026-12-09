@@ -1,6 +1,6 @@
 {
-  "name": "Vokabeltrainer Englisch Klasse 5",
-  "short_name": "Vokabeln 5",
+  "name": "Vokabeltrainer Englisch",
+  "short_name": "Vokabeln",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
