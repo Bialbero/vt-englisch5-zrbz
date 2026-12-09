@@ -411,12 +411,14 @@ function verbAnswers(v, field) {
   const base = field === "inf" ? [v.inf] : field === "past" ? (v.pastA || [v.past]) : (v.ppA || [v.pp]);
   return new Set(base.map(x => norm(x, "en")));
 }
-function checkVerb(v, mode, vals) {
-  const fields = mode === "d3" ? ["inf", "past", "pp"] : ["past", "pp"];
-  const res = fields.map(f => ({f, ok: verbAnswers(v, f).has(norm(vals[f] || "", "en"))}));
+function checkVerb(v, mode, vals, fields) {
+  fields = fields || (mode === "d3" ? ["inf", "past", "pp"] : ["past", "pp"]);
+  const res = fields.map(f => ({f, ok: f === "de" ? check({de: v.de, deA: v.deA}, "e2d", vals.de || "").ok : verbAnswers(v, f).has(norm(vals[f] || "", "en"))}));
   return {ok: res.every(r => r.ok), res};
 }
-const VERB_LABEL = {inf: "Infinitiv", past: "Simple past", pp: "Past participle"};
+// Im Verbtest: Deutsch gegeben → alle drei Formen; Infinitiv gegeben → Deutsch, simple past, past participle
+const testVerbFields = mode => mode === "d3" ? ["inf", "past", "pp"] : ["de", "past", "pp"];
+const VERB_LABEL = {de: "Deutsch", inf: "Infinitiv", past: "Simple past", pp: "Past participle"};
 
 // ===================================================================== Sprache
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -782,7 +784,7 @@ function renderTest() {
     $("#tuL").hidden = $("#tnL").hidden = k === "verbs"; $("#tvL").hidden = k !== "verbs";
     if ($("#t2L")) $("#t2L").hidden = !two;
     $("#tinfo").textContent = k === "verbs"
-      ? `${$("#tvn").value} Verben aus den freigegebenen: abwechselnd Deutsch → alle drei Formen und Infinitiv → simple past und past participle. Word: A4 hoch, zwei Tests untereinander zum Durchschneiden (so hat jede Zeile die volle Breite für die vier Spalten), mit Lösung.`
+      ? `${$("#tvn").value} Verben aus den freigegebenen: abwechselnd Deutsch → alle drei Formen und Infinitiv → Deutsch, simple past und past participle. Word: A4 hoch, zwei Tests untereinander zum Durchschneiden (so hat jede Zeile die volle Breite für die vier Spalten), mit Lösung.`
       : n <= 15 ? `${n} Vokabeln aus der gewählten Unit, je zur Hälfte Deutsch → Englisch und Englisch → Deutsch. Word: zwei Tests nebeneinander auf einem Blatt (A4 quer) zum Durchschneiden, mit Lösung.`
       : `15 Vokabeln der gewählten Unit und ${n - 15} ältere Vokabeln, im Test rechts abgesetzt als „Wiederholung“. Word: ein Test pro Blatt (A4 quer), mit Lösung. Vokabeln aus früheren Tests kommen seltener, oft falsche häufiger.`;
   };
@@ -803,7 +805,7 @@ function showTest() {
   $("#tout").innerHTML = ts.map((t, k) => `<div class="card" style="margin-top:14px">
     <h3 style="margin-top:0">Test Nr. ${t.no}${t.group ? " · Gruppe " + t.group : ""} · ${t.kind === "verbs" ? "Unregelmäßige Verben" : "Unit " + t.unit} · ${t.items.length} ${t.kind === "verbs" ? "Verben" : "Vokabeln"}</h3>
     <ol>${t.items.map((it, i) => {
-      if (it.verb) { const v = verbById(it.verb); return `<li>${it.mode === "d3" ? esc(v.de) + ' <span class="muted">(alle drei Formen)</span>' : "(to) " + esc(v.inf) + ' <span class="muted">(simple past, past participle)</span>'}</li>`; }
+      if (it.verb) { const v = verbById(it.verb); return `<li>${it.mode === "d3" ? esc(v.de) + ' <span class="muted">(alle drei Formen)</span>' : "(to) " + esc(v.inf) + ' <span class="muted">(Deutsch, simple past, past participle)</span>'}</li>`; }
       const e = byId(it.id);
       return `${it.old && !t.items[i - 1]?.old ? '</ol><p class="sec-h" style="color:var(--orange)">Wiederholung – frühere Units</p><ol start="' + (i + 1) + '">' : ""}<li>${esc(promptOf(e, it.dir === "d2e" ? "d2e" : "e2d"))} <span class="muted">(${it.dir === "e2d" ? "E → D" : "D → E"})</span></li>`; }).join("")}</ol>
     <div class="row">${k === 0 && TEACHER && window.docx ? `<button class="b" id="wd">Word-Dokument (Test + Lösung)</button>` : ""}<button class="b sec" data-sv="${k}">Am Bildschirm lösen</button></div></div>`).join("");
@@ -844,9 +846,9 @@ function renderSolve() {
   el.innerHTML = `<h2>Test Nr. ${t.no}${t.group ? " · Gruppe " + t.group : ""} · ${isV ? "Unregelmäßige Verben" : "Unit " + t.unit}</h2>
     <p class="muted">Trage die Lösungen ein und klicke dann auf „Auswerten“.</p>
     <div class="card">${t.items.map((it, i) => {
-      if (isV) { const v = verbById(it.verb), fields = it.mode === "d3" ? ["inf", "past", "pp"] : ["past", "pp"];
-        return `<div class="testitem v" id="ti${i}"><span class="n">${i + 1}.</span><span><b>${it.mode === "d3" ? esc(v.de) : "(to) " + esc(v.inf)}</b>${it.mode === "d3" ? "" : `<br><span class="muted" style="font-size:13px">${esc(v.de)}</span>`}</span>
-          <span class="vrow">${fields.map(f => `<input type="text" id="ta${i}-${f}" placeholder="${VERB_LABEL[f]}" autocomplete="off" autocapitalize="off" spellcheck="false" lang="en" aria-label="${VERB_LABEL[f]} ${i + 1}">`).join("")}</span></div>`; }
+      if (isV) { const v = verbById(it.verb), fields = testVerbFields(it.mode);
+        return `<div class="testitem v" id="ti${i}"><span class="n">${i + 1}.</span><span><b lang="${it.mode === "d3" ? "de" : "en"}">${it.mode === "d3" ? esc(v.de) : "(to) " + esc(v.inf)}</b></span>
+          <span class="vrow">${fields.map(f => `<input type="text" id="ta${i}-${f}" placeholder="${VERB_LABEL[f]}" autocomplete="off" autocapitalize="off" spellcheck="false" lang="${f === "de" ? "de" : "en"}" aria-label="${VERB_LABEL[f]} ${i + 1}">`).join("")}</span></div>`; }
       const e = byId(it.id);
       return `${it.old && !t.items[i - 1]?.old ? '<p class="sec-h" style="color:var(--orange)">Wiederholung – frühere Units</p>' : ""}<div class="testitem" id="ti${i}"><span class="n">${i + 1}.</span><span><span class="muted" style="font-size:13px">${it.dir === "e2d" ? "E → D" : "D → E"}</span><br><b lang="${it.dir === "e2d" ? "en" : "de"}">${esc(promptOf(e, it.dir))}</b></span>
         <input type="text" id="ta${i}" autocomplete="off" autocapitalize="off" spellcheck="false" lang="${it.dir === "e2d" ? "de" : "en"}" aria-label="Antwort ${i + 1}"></div>`; }).join("")}
@@ -858,9 +860,9 @@ function renderSolve() {
     t.items.forEach((it, i) => {
       const row = $("#ti" + i); row.classList.remove("ok", "bad"); row.querySelector(".corr")?.remove();
       let good, sol;
-      if (isV) { const v = verbById(it.verb), fields = it.mode === "d3" ? ["inf", "past", "pp"] : ["past", "pp"];
-        const vals = Object.fromEntries(fields.map(f => [f, $(`#ta${i}-${f}`).value])); const r = checkVerb(v, it.mode, vals);
-        good = r.ok; sol = `${v.inf} – ${v.past} – ${v.pp}`; fields.forEach(f => $(`#ta${i}-${f}`).readOnly = true);
+      if (isV) { const v = verbById(it.verb), fields = testVerbFields(it.mode);
+        const vals = Object.fromEntries(fields.map(f => [f, $(`#ta${i}-${f}`).value])); const r = checkVerb(v, it.mode, vals, fields);
+        good = r.ok; sol = `${v.inf} – ${v.past} – ${v.pp} (${v.de})`; fields.forEach(f => $(`#ta${i}-${f}`).readOnly = true);
       } else { const e = byId(it.id), r = check(e, it.dir, $("#ta" + i).value); good = r.ok; sol = solutionOf(e, it.dir); $("#ta" + i).readOnly = true; }
       row.classList.add(good ? "ok" : "bad");
       if (good) ok++; else { wrong.push(it); row.insertAdjacentHTML("beforeend", `<div class="corr">Richtig: ${esc(sol)}</div>`); }
