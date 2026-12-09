@@ -23,7 +23,7 @@ body{background:var(--bg);color:var(--ink);font:16.5px/1.5 Nunito,"Segoe UI",Rob
 header{background:var(--blue);color:#fff;padding:12px max(4vw,14px) 0}
 .top{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;max-width:900px;margin:0 auto}
 h1{font-size:22px;margin:0;font-weight:800;letter-spacing:-.01em}
-h1 .kl{font-size:13px;font-weight:700;opacity:.85;margin-left:6px;white-space:nowrap}
+h1 .kl{font-size:22px;font-weight:800;color:var(--orange);margin-left:4px;white-space:nowrap}
 .unitpill{background:var(--orange);color:#fff;border-radius:99px;padding:3px 12px;font-weight:700;font-size:14px;white-space:nowrap}
 .gradepill{background:#fff;color:var(--blue);border-radius:99px;padding:3px 12px;font-weight:800;font-size:15px;white-space:nowrap}
 .gradepill select{font:800 15px Nunito,"Segoe UI",sans-serif;color:var(--blue);background:#fff;border:0;padding:2px 4px;width:auto;border-radius:8px;cursor:pointer}
@@ -168,7 +168,7 @@ dialog::backdrop{background:#0007}
 <section id="tab-data" hidden></section>
 </main>
 <div id="printArea"></div>
-<dialog id="dlg"><p id="dlgText"></p><div class="row" style="justify-content:flex-end"><button class="b sec" id="dlgNo">Abbrechen</button><button class="b" id="dlgYes">Ja</button></div></dialog>
+<dialog id="dlg"><p id="dlgText" style="white-space:pre-line"></p><div class="row" style="justify-content:flex-end"><button class="b sec" id="dlgNo">Abbrechen</button><button class="b" id="dlgYes">Ja</button></div></dialog>
 
 <script>
 {
@@ -262,6 +262,17 @@ if (!S.markers) S.markers = {};
 if (!S.verbMarkers) S.verbMarkers = {};
 if (S.settings.includePast === undefined) S.settings.includePast = true;
 if (TEACHER) S.jahrgang = COHORT;
+// Schuljahreswechsel (01.09.): Die Listen der neuen Klassenstufe starten ohne Freigabe (Vokabeln und Verben).
+// Freigaben früherer Klassenstufen bleiben, bis sie geändert werden.
+(function newSchoolYear() {
+  const sy = schoolYear(), g = curGrade();
+  if (!S.sy) { S.sy = sy; return; }
+  if (S.sy === sy || !g) return;
+  if (S.markers[g] === undefined) S.markers[g] = NONE;
+  if (S.verbMarkers[g] === undefined) S.verbMarkers[g] = NONE;
+  for (const k of Object.keys(S.markers)) if (!k.startsWith("u") && +k > g) delete S.markers[k];   // höhere Stufen kann es nicht geben
+  S.sy = sy;
+})();
 function save() { syncLog(); store(JSON.stringify(S)); }
 // Tagesliste für den Lernbericht: was wurde an welchem Tag geübt (bleibt dauerhaft, auch wenn alte Tagespläne gelöscht werden)
 const logOf = d => S.log[d] || (S.log[d] = {});
@@ -281,31 +292,42 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "
 const isPhone = () => matchMedia("(pointer:coarse)").matches && innerWidth < 900;
 
 // ---------------------------------------------------------------- Listen, Units, Freigabe
+// Eigene Listen der Lehrkräfte (aus einem Textdokument) sind Units ab 10000 mit Kennzeichen custom und eigener Klassenstufe.
+// Sie werden getrennt vom Buch geführt und haben je eine eigene Freigabe (S.markers["u" + Unit]).
+const CUSTOM_MIN = 10000;
+const isCustomUnit = u => u >= CUSTOM_MIN;
 let _E = null;
 function entries() {
-  const sig = S.units.length + ":" + S.units.reduce((a, u) => a + u.entries.length, 0);
+  const sig = S.units.length + ":" + S.units.reduce((a, u) => a + u.entries.length, 0) + ":" + S.units.map(u => u.unit).join(",");
   if (_E && _E.ref === S.units && _E.sig === sig) return _E.list;
   const out = [];
-  [...S.units].sort((a, b) => a.unit - b.unit).forEach(u => u.entries.forEach(e => out.push(Object.assign({}, e, {unit: u.unit, grade: u.grade || Math.floor(u.unit / 100), unitTitle: u.title}))));
+  [...S.units].sort((a, b) => a.unit - b.unit).forEach(u => u.entries.forEach(e => out.push(Object.assign({}, e, {unit: u.unit, grade: u.grade || Math.floor(u.unit / 100), unitTitle: u.title, custom: isCustomUnit(u.unit)}))));
   _E = {ref: S.units, sig, list: out, map: new Map(out.map(e => [e.id, e]))};
   return out;
 }
 const byId = id => (entries(), _E.map.get(id));
-const uNo = u => u % 100, uGrade = u => Math.floor(u / 100);
-const uName = (u, always) => `Unit ${uNo(u)}` + (always || uGrade(u) !== curGrade() ? ` (Kl. ${uGrade(u)})` : "");
+const customUnits = g => S.units.filter(u => isCustomUnit(u.unit) && (g === undefined || u.grade === g)).sort((a, b) => a.unit - b.unit);
+const uNo = u => u % 100;
+const uGrade = u => isCustomUnit(u) ? (S.units.find(x => x.unit === u) || {}).grade || 0 : Math.floor(u / 100);
+const uName = (u, always) => isCustomUnit(u) ? `Eigene Liste „${uTitle(u)}“` + (always || uGrade(u) !== curGrade() ? ` (Kl. ${uGrade(u)})` : "")
+  : `Unit ${uNo(u)}` + (always || uGrade(u) !== curGrade() ? ` (Kl. ${uGrade(u)})` : "");
 const uTitle = u => (S.units.find(x => x.unit === u) || {}).title || "";
 const listGrades = () => GRADES.filter(g => g <= curGrade());                    // aktuelle und frühere Klassenstufen
 const activeGrades = () => listGrades().filter(g => g === curGrade() || S.settings.includePast !== false);   // was abgefragt wird
-const gradeAll = g => entries().filter(e => e.grade === g);
-function released(g) {
-  const m = S.markers[g]; if (!m || m === NONE) return [];
-  const all = gradeAll(g), i = all.findIndex(e => e.id === m);
+const gradeAll = g => entries().filter(e => e.grade === g && !e.custom);         // Buchliste einer Klassenstufe
+const unitAll = u => entries().filter(e => e.unit === u);
+// freigegebener Teil einer Liste: Buchliste einer Klassenstufe (Schlüssel = Klasse) oder eigene Liste (Schlüssel = "u" + Unit)
+function releasedList(all, m) {
+  if (!m || m === NONE) return [];
+  const i = all.findIndex(e => e.id === m);
   return i < 0 ? [] : all.slice(0, i + 1);
 }
-function pool() { return activeGrades().flatMap(released); }
-const mkKey = () => JSON.stringify([activeGrades(), activeGrades().map(g => S.markers[g] || "")]);
-function curUnit() { const p = pool(); return p.length ? p[p.length - 1].unit : curGrade() * 100 + 1; }
-function card(id) { return S.cards[id] || (S.cards[id] = {box: 0, due: null, seen: false, lastDir: null, right: 0, wrong: 0, last: null}); }
+const released = g => releasedList(gradeAll(g), S.markers[g]);
+const releasedCustom = u => releasedList(unitAll(u), S.markers["u" + u]);
+function pool() { return activeGrades().flatMap(g => [...released(g), ...customUnits(g).flatMap(u => releasedCustom(u.unit))]); }
+const mkKey = () => JSON.stringify([activeGrades(), Object.entries(S.markers).sort()]);
+// aktuelle Unit = letzte freigegebene Buch-Unit (eigene Listen laufen bei den älteren Vokabeln mit)
+function curUnit() { const p = pool().filter(e => !e.custom); return p.length ? p[p.length - 1].unit : curGrade() * 100 + 1; }function card(id) { return S.cards[id] || (S.cards[id] = {box: 0, due: null, seen: false, lastDir: null, right: 0, wrong: 0, last: null}); }
 function vcard(id) { return S.vcards[id] || (S.vcards[id] = {right: 0, wrong: 0, streak: 0, due: null, last: null, mode: null}); }
 
 // ---------------------------------------------------------------- Unregelmäßige Verben
@@ -349,7 +371,7 @@ const boostF = () => BOOST[S.boost] || BOOST[1];
 const targets = () => [Math.round(S.settings.perDay * boostF()[0]), Math.round(S.settings.oldPerDay * boostF()[1])];
 const secName = e => /^unit\s*\d+$/i.test(e.section) ? "Einstieg" : e.section;   // Anfangsteil der Unit ohne eigene Überschrift
 // Kurzbeschreibung der Freigabe je Klassenstufe, z. B. „Klasse 6: bis „surprised“ · Klasse 5: nichts“
-const releaseSummary = () => listGrades().slice().reverse().map(g => { const r = released(g); return `Klasse ${g}: ${r.length ? `bis „${r[r.length - 1].en}“ (${r.length})` : "nichts"}`; }).join(" · ");
+const releaseSummary = () => listGrades().slice().reverse().map(g => { const r = released(g), c = customUnits(g).reduce((a, u) => a + releasedCustom(u.unit).length, 0); return `Klasse ${g}: ${r.length ? `bis „${r[r.length - 1].en}“ (${r.length})` : "nichts"}${c ? ` + ${c} aus eigenen Listen` : ""}`; }).join(" · ");
 
 // ===================================================================== Antworten prüfen
 function norm(s, lang) {
@@ -405,7 +427,7 @@ function planKey() { return targets().join("/") + "/" + (verbsOn(today()) ? S.se
 function buildPlan(date) {
   const [N, N2] = targets();
   const p = pool(), cu = curUnit();
-  const cur = p.filter(e => e.unit === cu), old = p.filter(e => e.unit < cu);
+  const cur = p.filter(e => e.unit === cu), old = p.filter(e => e.unit < cu || e.custom);
   const isDue = e => { const c = card(e.id); return c.seen && c.due && c.due <= date; };
   const byDue = (a, b) => (card(a.id).due || "").localeCompare(card(b.id).due || "") || card(a.id).box - card(b.id).box;
   const byOld = (a, b) => (card(a.id).last || "").localeCompare(card(b.id).last || "") || card(a.id).box - card(b.id).box;
@@ -581,7 +603,7 @@ function unitPill() {
 function gradeHeader() {
   const g = curGrade();
   document.title = `Vokabeltrainer Englisch – Klasse ${g}${TEACHER ? " (Lehrer)" : ""}`;
-  $("#klLabel").textContent = TEACHER ? (TEACHER_ONLINE ? "Lehrer-Version" : "Lehrer · PC") : "";
+  $("#klLabel").textContent = TEACHER ? "Lehrer" : "";   // Lehrer-App deutlich kennzeichnen
   $("#gradePill").innerHTML = TEACHER
     ? `<label>Klasse <select id="gsel" aria-label="Klassenstufe wählen">${GRADES.map(x => `<option value="${x}"${x === g ? " selected" : ""}>${x}</option>`).join("")}</select></label> <small>Jahrgang ${COHORT}</small>`
     : `Klasse ${g}`;
@@ -769,7 +791,7 @@ function next() { const c = current.ctx; if (!current.P.queue.length && c === DA
 // ===================================================================== Reiter „Verben“
 let verbSession = false, VLG = 0, LG = 0;   // gerade angezeigte Verbliste / Vokabelliste (Klassenstufe)
 // Umschalter zwischen den Listen der Klassenstufen (aktuelle zuerst)
-const gradeTabs = (gs, sel, attr) => gs.length > 1 ? `<div class="lgsel" role="group" aria-label="Liste wählen">${gs.slice().reverse().map(g => `<button data-${attr}="${g}" aria-pressed="${g === sel}">Klasse ${g}${g === curGrade() ? " (aktuell)" : ""}</button>`).join("")}</div>` : "";
+const gradeTabs = (gs, sel, attr, custom) => gs.length > 1 || custom ? `<div class="lgsel" role="group" aria-label="Liste wählen">${gs.slice().reverse().map(g => `<button data-${attr}="${g}" aria-pressed="${g === sel}">Klasse ${g}${g === curGrade() ? " (aktuell)" : ""}</button>`).join("")}${custom ? `<button data-${attr}="E" aria-pressed="${sel === "E"}">Eigene Listen</button>` : ""}</div>` : "";
 const VERBS_CTX = {el: () => $("#tab-verbs"), rerender: () => renderVerbs(), exit: () => { verbSession = false; renderVerbs(); }};
 function verbStatus(v) { const c = vcard(v.id); return !c.right && !c.wrong ? "n" : c.streak >= 2 ? "k" : c.wrong && c.streak === 0 ? "w" : "l"; }
 function renderVerbs() {
@@ -807,11 +829,14 @@ function renderVerbs() {
       return `<tr class="${mk ? "marker" : on ? "rel" : "later"}"><td data-l="Infinitiv" lang="en"><b>${esc(v.inf)}</b></td><td data-l="Simple past" lang="en">${esc(v.past)}</td><td data-l="Past participle" lang="en">${esc(v.pp)}</td><td data-l="Deutsch">${esc(v.de)}</td><td data-l="Stand">${!on ? '<span class="st n">noch nicht dran</span>' : {n: '<span class="st n">neu</span>', k: '<span class="st k">sicher</span>', l: '<span class="st l">im Lernen</span>', w: '<span class="st w">unsicher</span>'}[verbStatus(v)]}</td>${TEACHER ? `<td class="r"><button class="mini" data-vm="${v.id}">${mk ? "★ bis hier" : "bis hier"}</button></td>` : ""}</tr>
       ${TEACHER && mk && i < shown.length - 1 ? `<tr class="fence"><td colspan="6">▲ freigegeben &nbsp;·&nbsp; Freigabe-Grenze &nbsp;·&nbsp; noch nicht dran ▼</td></tr>` : ""}`; }).join("")}
     </tbody></table></div></div>` : `<p class="muted">Noch keine.</p>`}`;
-  const setVM = (m, msg) => { const y = scrollY; S.verbMarkers[VLG] = m; save(); renderVerbs(); unitPill(); scrollTo(0, y); toast(msg + " Für die Handys: Daten & Updates → Update-Datei erstellen.", 6000); };
-  el.querySelectorAll("[data-vm]").forEach(b => b.onclick = () => { const i = VL.findIndex(v => v.id === b.dataset.vm); setVM(VL[i].id, `Klasse ${VLG}: Verben freigegeben bis „(to) ${VL[i].inf}“ (${i + 1} Verben).`); });
+  const vText = m => m === NONE ? "keine Verben" : m ? (() => { const i = VL.findIndex(v => v.id === m); return i >= 0 ? `bis „(to) ${VL[i].inf}“ (${i + 1} Verben)` : "automatisch"; })() : "automatisch nach Vokabelliste";
+  const setVM = async (m, msg) => {
+    if (!await confirmRelease(`Verbliste Klasse ${VLG}: ${msg}`, `Bisher: ${vText(vMark(VLG))} · neu: ${vText(m)}`)) return;
+    const y = scrollY; S.verbMarkers[VLG] = m; save(); renderVerbs(); unitPill(); scrollTo(0, y); toast(`Verbliste Klasse ${VLG}: ${vText(m)}. Für die Handys: Daten & Updates → Update-Datei erstellen.`, 6000); };
+  el.querySelectorAll("[data-vm]").forEach(b => b.onclick = () => { const i = VL.findIndex(v => v.id === b.dataset.vm); setVM(VL[i].id, `freigeben bis „(to) ${VL[i].inf}“`); });
   el.querySelectorAll("[data-vlg]").forEach(b => b.onclick = () => { VLG = +b.dataset.vlg; renderVerbs(); });
-  const va = $("#vauto"); if (va) va.onclick = () => setVM(null, "Verben werden automatisch nach der Vokabelliste freigegeben.");
-  const vn = $("#vnone"); if (vn) vn.onclick = () => setVM(NONE, "Keine Verben freigegeben.");
+  const va = $("#vauto"); if (va) va.onclick = () => setVM(null, "automatisch nach der Vokabelliste freigeben");
+  const vn = $("#vnone"); if (vn) vn.onclick = () => setVM(NONE, "keine Verben freigeben");
   const start = n => {
     const vs = pickVerbs(d, n, n).map(v => ({id: "verb:" + v.id + ":" + Math.random().toString(36).slice(2, 6), verb: v.id, grp: "verbx", mode: verbMode(v.id)}));
     if (!vs.length) return;
@@ -1026,7 +1051,10 @@ const pages = (a, b) => a === b ? `S. ${a}` : `S. ${a}–${b}`;
 function renderList() {
   // eine Liste (Klassenstufe) auf einmal; Lehrkraft: aktuelle und frühere, Schüler: die abgefragten mit Freigabe
   const lgs = TEACHER ? listGrades() : activeGrades().filter(g => released(g).length);
-  if (!lgs.includes(LG)) LG = lgs.includes(curGrade()) ? curGrade() : lgs.slice(-1)[0] || curGrade();
+  const hasCustom = TEACHER || activeGrades().some(g => customUnits(g).some(u => releasedCustom(u.unit).length));
+  if (LG === "E" && hasCustom) return renderCustom(lgs);
+  if (!lgs.includes(LG)) LG = lgs.includes(curGrade()) ? curGrade() : lgs.slice(-1)[0] || (hasCustom && !TEACHER ? "E" : curGrade());
+  if (LG === "E") return renderCustom(lgs);
   const el = $("#tab-list"), o = outline(gradeAll(LG)), all = o.all;
   const mi = released(LG).length - 1;
   // Schüler sehen nur freigegebene Vokabeln
@@ -1035,7 +1063,7 @@ function renderList() {
   const rel = s => s.items.filter(x => x.i <= mi).length;
   const chip = s => { const r = rel(s), n = s.items.length, cls = r === n ? "full" : r ? "part" : "none";
     return `<a class="chip ${cls}" href="#${s.key}" data-jump="${s.key}"><b>${esc(secName({section: s.name}))}</b> ${pages(s.from, s.to)} · ${r}/${n}</a>`; };
-  el.innerHTML = `<h2>Vokabeln – Klasse ${LG}${LG === curGrade() ? "" : " (frühere Klassenstufe)"}</h2>${gradeTabs(lgs, LG, "lg")}
+  el.innerHTML = `<h2>Vokabeln – Klasse ${LG}${LG === curGrade() ? "" : " (frühere Klassenstufe)"}</h2>${gradeTabs(lgs, LG, "lg", hasCustom)}
     ${TEACHER ? `<p>Gib frei, was im Unterricht dran war: <b>„bis hier“</b> bei einer Vokabel, <b>„bis Seitenende“</b> bei einer Seite oder <b>„ganzen Abschnitt“</b> bei Theme, Story usw. Abgefragt wird nur bis zur Freigabe-Grenze. Auch Listen früherer Klassenstufen lassen sich so (nach und nach) freigeben.</p>${LG !== curGrade() && S.settings.includePast === false ? `<p><b>Hinweis:</b> Frühere Klassenstufen werden zurzeit nicht abgefragt (Daten &amp; Updates → Tägliches Training).</p>` : ""}<div class="row" style="margin-bottom:8px"><button class="mini" id="lnone">Freigabe dieser Liste zurücksetzen (nichts freigegeben)</button></div>`
       : `<p class="muted">Abgefragt werden alle Vokabeln bis zur Freigabe-Grenze. Den Lernstand legt deine Lehrkraft bzw. deine Eltern fest.</p>`}
     ${TEACHER ? (() => { const tot = all.length, r = mi + 1, nu = units.length;
@@ -1079,31 +1107,119 @@ function renderList() {
       html += `</tbody></table></div></div>`;
     }
     $("#vl").innerHTML = html || `<p class="muted">Keine Treffer.</p>`;
-    $("#vl").querySelectorAll("[data-m]").forEach(b => b.onclick = () => {
+    $("#vl").querySelectorAll("[data-m]").forEach(b => b.onclick = async () => {
+      const ne = byId(b.dataset.m), all = gradeAll(LG);
+      if (!await confirmRelease(`Buchliste Klasse ${LG}: freigeben bis „${ne.en}“ (${uName(ne.unit, true)} · ${secName(ne)} · S. ${ne.page})`, `Bisher: ${relText(all, S.markers[LG])} · neu: ${relText(all, ne.id)}`)) return;
       const y = scrollY; S.markers[LG] = b.dataset.m; trackRelease(); save();
       const e = byId(S.markers[LG]); toast(`Klasse ${LG}: freigegeben bis „${e.en}“ (${uName(e.unit, true)} · ${secName(e)} · S. ${e.page}). Für die Handys: Daten & Updates → Update-Datei erstellen.`, 6000);
       renderList(); unitPill(); scrollTo(0, y);
     });
   };
   $("#q").oninput = draw; draw();
-  el.querySelectorAll("[data-lg]").forEach(b => b.onclick = () => { LG = +b.dataset.lg; renderList(); });
-  const ln = $("#lnone"); if (ln) ln.onclick = async () => { if (await ask(`Freigabe der Liste Klasse ${LG} zurücksetzen? Die Schüler üben diese Vokabeln dann nicht mehr (ihr Lernstand bleibt gespeichert).`)) { S.markers[LG] = NONE; save(); renderList(); unitPill(); } };
+  el.querySelectorAll("[data-lg]").forEach(b => b.onclick = () => { LG = b.dataset.lg === "E" ? "E" : +b.dataset.lg; renderList(); });
+  const ln = $("#lnone"); if (ln) ln.onclick = async () => { if (await confirmRelease(`Buchliste Klasse ${LG}: Freigabe zurücksetzen (nichts freigegeben)`, `Bisher: ${relText(gradeAll(LG), S.markers[LG])}. Die Schüler üben diese Vokabeln dann nicht mehr (ihr Lernstand bleibt gespeichert).`)) { S.markers[LG] = NONE; save(); renderList(); unitPill(); } };
   el.querySelectorAll("[data-jump]").forEach(a => a.onclick = ev => { ev.preventDefault(); $("#q").value = ""; draw(); document.getElementById(a.dataset.jump)?.scrollIntoView({behavior: "smooth", block: "start"}); });
   $("#toM").onclick = () => { $("#q").value = ""; draw(); ($(".fence") || $("tr.marker"))?.scrollIntoView({behavior: "smooth", block: "center"}); };
 }
 
+// ===================================================================== Eigene Listen (Lehrkräfte, aus einem Textdokument)
+// Format: eine Vokabel pro Zeile „englisch ; deutsch“ (auch Tabulator, „ = “, „ - “ oder „|“ als Trenner), optional dritte Spalte = Beispielsatz.
+// Zeilen mit „#“ beginnen einen Abschnitt, „Titel: …“ setzt den Listennamen.
+function parseList(text) {
+  const items = [], bad = []; let sec = "Liste", title = "";
+  for (const raw of String(text).split(/\r?\n/)) {
+    const l = raw.trim(); if (!l) continue;
+    const tm = /^titel\s*:\s*(.+)$/i.exec(l); if (tm) { title = tm[1].trim(); continue; }
+    if (l.startsWith("#")) { sec = l.replace(/^#+\s*/, "") || sec; continue; }
+    const parts = l.split(/\t|\s*;\s*|\s+=\s+|\s+[–—-]\s+|\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+    if (parts.length < 2) { bad.push(l); continue; }
+    items.push({section: sec, en: parts[0], de: parts[1], ex: parts[2] || undefined});
+  }
+  return {items, bad, title};
+}
+// Sicherheitsabfrage für jede Änderung einer Freigabe – mit der geöffneten Klassenstufe
+const confirmRelease = (what, detail) => ask(`Freigabe ändern für Klasse ${curGrade()} (Jahrgang ${COHORT})\n\n${what}${detail ? "\n" + detail : ""}\n\nDie Schüler bekommen die Änderung mit der nächsten Update-Datei. Fortfahren?`);
+const relText = (list, m) => { const r = releasedList(list, m); return r.length ? `bis „${r[r.length - 1].en}“ (${r.length} von ${list.length})` : "nichts freigegeben"; };
+function renderCustom(lgs) {
+  const el = $("#tab-list"), gs = TEACHER ? listGrades() : activeGrades();
+  const lists = gs.slice().reverse().flatMap(g => customUnits(g)).filter(u => TEACHER || releasedCustom(u.unit).length);
+  el.innerHTML = `<h2>Eigene Listen</h2>${gradeTabs(lgs, "E", "lg", true)}
+    ${TEACHER ? `<p>Vokabeln aus anderen Quellen (Arbeitsblätter, Lektüre …). Sie werden getrennt vom Buch geführt, haben ihre eigene Freigabe und laufen im Training bei den älteren Vokabeln mit. Sie gehören zu der Klassenstufe, die du beim Anlegen wählst.</p>
+    <div class="card"><h3 style="margin-top:0">Neue Liste aus einem Textdokument</h3>
+      <div class="row"><label class="grow">Name der Liste<br><input type="text" id="cname" placeholder="z. B. Lektüre „The Lost Dog“"></label>
+        <label>Klassenstufe<br><select id="cgrade">${listGrades().slice().reverse().map(g => `<option value="${g}">Klasse ${g}${g === curGrade() ? " (aktuell)" : ""}</option>`).join("")}</select></label></div>
+      <p class="muted" style="margin:10px 0 6px">Eine Vokabel pro Zeile: <code>englisch ; deutsch</code> (oder Tabulator, <code> = </code>, <code> - </code>). Optional dritte Spalte: Beispielsatz. Zeilen mit <code>#</code> beginnen einen Abschnitt.</p>
+      <textarea id="ctext" placeholder="# Chapter 1&#10;dog ; Hund&#10;(to) bark ; bellen ; The dog barks at night."></textarea>
+      <div class="row" style="margin-top:8px"><label class="b sec">Textdatei wählen<input type="file" id="cfile" accept=".txt,.csv,text/plain" hidden></label><button class="b" id="cadd">Liste anlegen</button></div>
+      <div id="cprev" class="muted" style="margin-top:6px"></div></div>` : `<p class="muted">Zusätzliche Vokabeln deiner Lehrkraft.</p>`}
+    ${lists.length ? lists.map(u => { const all = unitAll(u.unit), key = "u" + u.unit, m = S.markers[key], rel = releasedList(all, m), mi = rel.length - 1, shown = TEACHER ? all : rel;
+      return `<div class="ucard"><div class="ubar"><span>${esc(u.title)}</span><small>Klasse ${u.grade} · ${all.length} Vokabeln · ${relText(all, m)}</small></div>
+        ${TEACHER ? `<div class="row" style="padding:10px 12px 0"><button class="mini" data-call="${u.unit}">ganz freigeben</button><button class="mini" data-cnone="${u.unit}">nichts freigeben</button><button class="mini" data-cdel="${u.unit}">Liste löschen</button>${activeGrades().includes(u.grade) ? "" : `<span class="muted">Klasse ${u.grade} wird zurzeit nicht abgefragt.</span>`}</div>` : ""}
+        <div class="scroll"><table class="vt"><tbody>${shown.map((e, i) => { const c = card(e.id), st = i > mi ? `<span class="st n">noch nicht dran</span>` : !c.seen ? `<span class="st n">neu</span>` : c.box === 0 ? `<span class="st w">falsch</span>` : c.box >= 3 ? `<span class="st k">sicher</span>` : `<span class="st l">im Lernen</span>`;
+          return `${i === 0 || shown[i - 1].section !== e.section ? `<tr class="pgh"><td colspan="4"><b>${esc(e.section)}</b></td></tr>` : ""}<tr class="${i === mi ? "marker" : i > mi ? "later" : "rel"}"><td lang="en"><b>${esc(e.en)}</b></td><td>${esc(e.de)}</td><td>${st}</td><td class="r">${TEACHER ? `<button class="mini" data-cm="${e.id}" data-cu="${u.unit}">${i === mi ? "★ bis hier" : "bis hier"}</button>` : ""}</td></tr>`; }).join("")}</tbody></table></div></div>`; }).join("")
+      : `<p class="muted" style="margin-top:14px">Noch keine eigenen Listen${TEACHER ? " für diese Klassenstufen." : "."}</p>`}`;
+  el.querySelectorAll("[data-lg]").forEach(b => b.onclick = () => { LG = b.dataset.lg === "E" ? "E" : +b.dataset.lg; renderList(); });
+  if (!TEACHER) return;
+  const prev = () => { const p = parseList($("#ctext").value); $("#cprev").textContent = p.items.length ? `${p.items.length} Vokabeln erkannt${p.bad.length ? `, ${p.bad.length} Zeile(n) ohne Trenner übersprungen (z. B. „${p.bad[0]}“)` : ""}.` : ""; if (p.title && !$("#cname").value) $("#cname").value = p.title; };
+  $("#ctext").oninput = prev;
+  $("#cfile").onchange = () => { const f = $("#cfile").files[0]; if (!f) return; const r = new FileReader(); r.onload = () => { $("#ctext").value = r.result; if (!$("#cname").value) $("#cname").value = f.name.replace(/\.[^.]+$/, ""); prev(); }; r.readAsText(f); };
+  $("#cadd").onclick = async () => {
+    const p = parseList($("#ctext").value), g = +$("#cgrade").value, title = $("#cname").value.trim() || p.title || "Eigene Liste";
+    if (!p.items.length) { toast("Keine Vokabeln erkannt. Bitte eine Vokabel pro Zeile: englisch ; deutsch"); return; }
+    if (!await ask(`Eigene Liste „${title}“ mit ${p.items.length} Vokabeln anlegen?\n\nKlassenstufe der Liste: Klasse ${g}\nGeöffnet: Klasse ${curGrade()} (Jahrgang ${COHORT})\n\nDie Liste wird gleich ganz freigegeben (änderbar mit „bis hier“).`)) return;
+    let unit; do { unit = CUSTOM_MIN + Math.floor(Math.random() * 89999); } while (S.units.some(u => u.unit === unit));
+    const ents = p.items.map((e, i) => ({id: `e${unit}-${String(i + 1).padStart(3, "0")}`, section: e.section, page: 0, en: e.en, de: e.de, ex: e.ex}));
+    S.units.push({unit, grade: g, title, custom: true, created: today(), entries: ents});
+    S.markers["u" + unit] = ents[ents.length - 1].id; trackRelease(); save(); renderList(); unitPill();
+    toast(`Liste „${title}“ angelegt und freigegeben. Für die Handys: Daten & Updates → Update-Datei erstellen.`, 6000);
+  };
+  const setCM = async (u, m, what) => {
+    const all = unitAll(u);
+    if (!await confirmRelease(`Eigene Liste „${uTitle(u)}“ (Klasse ${uGrade(u)}): ${what}`, `Bisher: ${relText(all, S.markers["u" + u])} · neu: ${relText(all, m)}`)) return;
+    const y = scrollY; S.markers["u" + u] = m; trackRelease(); save(); renderList(); unitPill(); scrollTo(0, y);
+  };
+  el.querySelectorAll("[data-cm]").forEach(b => b.onclick = () => { const e = byId(b.dataset.cm); setCM(+b.dataset.cu, e.id, `freigeben bis „${e.en}“`); });
+  el.querySelectorAll("[data-call]").forEach(b => b.onclick = () => { const all = unitAll(+b.dataset.call); setCM(+b.dataset.call, all[all.length - 1].id, "ganz freigeben"); });
+  el.querySelectorAll("[data-cnone]").forEach(b => b.onclick = () => setCM(+b.dataset.cnone, NONE, "nichts freigeben"));
+  el.querySelectorAll("[data-cdel]").forEach(b => b.onclick = async () => { const u = +b.dataset.cdel;
+    if (!await ask(`Eigene Liste „${uTitle(u)}“ (Klasse ${uGrade(u)}) wirklich löschen?\n\nGeöffnet: Klasse ${curGrade()} (Jahrgang ${COHORT}). Die Schüler üben sie nach der nächsten Update-Datei nicht mehr.`)) return;
+    S.units = S.units.filter(x => x.unit !== u); delete S.markers["u" + u]; save(); renderList(); unitPill(); toast("Liste gelöscht."); });
+}
+
+// ===================================================================== Übergabe an Kollegen (Lehrerwechsel)
+function exportHandover() {
+  const custom = S.units.filter(u => isCustomUnit(u.unit) && u.grade <= curGrade());
+  const keys = new Set([...listGrades().map(String), ...custom.map(u => "u" + u.unit)]);
+  const d = {type: "uebergabe", v: 1, jahrgang: COHORT, klasse: curGrade(), created: new Date().toISOString(),
+    markers: Object.fromEntries(Object.entries(S.markers).filter(([k]) => keys.has(k))), verbMarkers: Object.fromEntries(Object.entries(S.verbMarkers).filter(([k]) => listGrades().includes(+k))),
+    settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false},
+    custom, reports: S.reports};
+  download(`uebergabe-klasse${curGrade()}-jahrgang${COHORT}-${today()}.json`, d);
+  toast(`Übergabe-Datei für Klasse ${curGrade()} (Jahrgang ${COHORT}) gespeichert: ${releaseSummary()}.`, 8000);
+}
+async function importHandover(d) {
+  if (d.jahrgang !== COHORT) { toast(`Diese Übergabe ist für Klasse ${d.klasse} (Jahrgang ${d.jahrgang}). Bitte oben diese Klassenstufe wählen und die Datei dort einspielen.`, 9000); return false; }
+  const nc = (d.custom || []).length;
+  if (!await ask(`Übergabe übernehmen?\n\nGeöffnet: Klasse ${curGrade()} (Jahrgang ${COHORT})\nÜbergabe vom ${deDate(d.created.slice(0, 10))}: Freigaben aller Listen, Verben, ${nc} eigene Liste(n), Einstellungen, ${Object.keys(d.reports || {}).length} Lernbericht(e).\n\nDeine bisherigen Freigaben für diesen Jahrgang werden ersetzt. Eigene Listen und Berichte werden ergänzt.`)) return false;
+  for (const u of d.custom || []) { const i = S.units.findIndex(x => x.unit === u.unit); if (i >= 0) S.units[i] = u; else S.units.push(u); }
+  S.markers = Object.assign(Object.fromEntries(Object.entries(S.markers).filter(([k]) => k.startsWith("u") && !(k in (d.markers || {})))), d.markers || {});
+  S.verbMarkers = Object.assign({}, d.verbMarkers || {});
+  if (d.settings) Object.assign(S.settings, d.settings);
+  for (const [n, r] of Object.entries(d.reports || {})) { const o = S.reports[n]; if (!o || o.created <= r.created) S.reports[n] = r; }
+  trackRelease(); save(); toast(`Übergabe übernommen – ${releaseSummary()}. Für die Handys: Update-Datei erstellen.`, 8000); return true;
+}
 // ===================================================================== Daten & Updates
 // Units einspielen. Listen von Claude (unitNN.json) haben Unit 1, 2 … und IDs ohne Klassenstufe: dann gilt Klassenstufe g.
 function applyUnits(list, g) {
   let n = 0;
   for (const u of list) {
     if (!u || typeof u.unit !== "number" || !Array.isArray(u.entries)) continue;
-    const ug = u.unit >= 100 ? uGrade(u.unit) : g, unit = u.unit >= 100 ? u.unit : g * 100 + u.unit;
+    const ug = isCustomUnit(u.unit) ? +u.grade : u.unit >= 100 ? uGrade(u.unit) : g, unit = u.unit >= 100 ? u.unit : g * 100 + u.unit;
     if (!ug) continue;
-    const px = id => /^k\d+-/.test(id) ? id : `k${ug}-${id}`;
+    const px = id => /^[ke]\d+-/.test(id) ? id : `k${ug}-${id}`;
     const ok = u.entries.filter(e => e && e.id && e.en && e.de);
     const i = S.units.findIndex(x => x.unit === unit);
-    const clean = {unit, grade: ug, title: String(u.title || ""), entries: ok.map(e => ({id: px(String(e.id)), section: String(e.section || "Unit " + uNo(unit)), page: +e.page || 0, en: String(e.en), de: String(e.de), ex: e.ex ? String(e.ex) : undefined, enA: e.enA, deA: e.deA, enHint: e.enHint, deHint: e.deHint}))};
+    const clean = {unit, grade: ug, title: String(u.title || ""), ...(isCustomUnit(unit) ? {custom: true} : {}), entries: ok.map(e => ({id: px(String(e.id)), section: String(e.section || "Unit " + uNo(unit)), page: +e.page || 0, en: String(e.en), de: String(e.de), ex: e.ex ? String(e.ex) : undefined, enA: e.enA, deA: e.deA, enHint: e.enHint, deHint: e.deHint}))};
     if (i >= 0) S.units[i] = clean; else S.units.push(clean);
     n += ok.length;
   }
@@ -1120,7 +1236,9 @@ function applyPackage(d, silent) {
     const keepBuiltin = TEACHER && BUILTIN.length;   // Lehrer-Versionen behalten die eingebaute Gesamtliste
     if (v2) {
       if (!keepBuiltin) { S.units = []; applyUnits(d.units || [], 0); }
-      if (d.markers) S.markers = Object.assign({}, d.markers);
+      else for (const u of d.units || []) if (isCustomUnit(u.unit)) { const i = S.units.findIndex(x => x.unit === u.unit); if (i >= 0) S.units[i] = u; else S.units.push(u); }   // eigene Listen von Kollegen
+      // eigene, noch nicht veröffentlichte Listen der Lehrkraft behalten ihre Freigabe
+      if (d.markers) S.markers = Object.assign(Object.fromEntries(Object.entries(S.markers).filter(([k]) => k.startsWith("u") && !(k in d.markers) && TEACHER)), d.markers);
       if (d.verbMarkers) S.verbMarkers = Object.assign({}, d.verbMarkers);
     } else {
       if (!keepBuiltin) { S.units = S.units.filter(u => uGrade(u.unit) !== g0); applyUnits(d.units || [], g0); }
@@ -1167,6 +1285,10 @@ function renderData() {
       <div class="row"><button class="b" id="pk">Update-Datei erstellen</button></div><div id="pkt"></div>
     </div>
 
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Übergabe an eine Kollegin / einen Kollegen</h3>
+      <p>Bei einem Lehrerwechsel: Die Übergabe-Datei enthält für Klasse ${curGrade()} (Jahrgang ${COHORT}) <b>alle Freigaben</b> (Buchlisten aller Klassenstufen, Verben, eigene Listen samt Vokabeln), die Einstellungen und die eingelesenen Lernberichte. Die Kollegin wählt in ihrer Lehrer-App dieselbe Klassenstufe und spielt die Datei unter „Neue Vokabeln einspielen → Datei wählen“ ein.</p>
+      <div class="row"><button class="b sec" id="ho">Übergabe-Datei erstellen</button></div>
+    </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Tägliches Training</h3>
       <div class="row">
         <label class="grow">Vokabeln pro Tag aus der aktuellen Unit<br><select id="spd">${[10, 16, 20, 24, 30].map(n => `<option value="${n}" ${n === S.settings.perDay ? "selected" : ""}>${n} (je ${n / 2} pro Richtung)</option>`).join("")}</select></label>
@@ -1201,14 +1323,16 @@ function renderData() {
   $("#svp").onchange = () => { S.settings.verbsPerDay = +$("#svp").value; save(); toast("Gespeichert."); };
   $("#svm").onchange = () => { S.settings.verbMax = +$("#svm").value; save(); toast("Gespeichert."); };
   $("#mt").onclick = () => listen("en", $("#mt"), alts => { toast("Erkannt: „" + alts[0] + "“ – das Mikrofon funktioniert."); diag(alts[0]); });
-  $("#fi").onchange = () => readFile($("#fi"), d => { applyPackage(d); renderData(); unitPill(); });
-  $("#tab").onclick = () => { try { applyPackage(JSON.parse($("#ta").value)); renderData(); unitPill(); } catch (e) { toast("Der Text ist kein gültiges JSON."); } };
+  const take = async d => { if (d && d.type === "uebergabe") await importHandover(d); else applyPackage(d); renderData(); unitPill(); };
+  $("#fi").onchange = () => readFile($("#fi"), take);
+  $("#tab").onclick = () => { let d; try { d = JSON.parse($("#ta").value); } catch (e) { toast("Der Text ist kein gültiges JSON."); return; } take(d); };
+  $("#ho").onclick = exportHandover;
   $("#pk").onclick = () => {
     const v = Math.max(Date.now(), S.pkgVersion + 1);
     // nur freigegebene Vokabeln verschicken (alle Listen bis zur geöffneten Klassenstufe) – künftige bleiben in der Lehrer-Version
     const rel = new Set(listGrades().flatMap(released).map(e => e.id));
-    const units = S.units.filter(u => uGrade(u.unit) <= curGrade()).map(u => ({...u, entries: u.entries.filter(e => rel.has(e.id))})).filter(u => u.entries.length);
-    const pick = o => Object.fromEntries(listGrades().filter(g => o[g] !== undefined).map(g => [g, o[g]]));
+    const units = S.units.filter(u => uGrade(u.unit) <= curGrade()).map(u => isCustomUnit(u.unit) ? u : {...u, entries: u.entries.filter(e => rel.has(e.id))}).filter(u => u.entries.length);   // eigene Listen vollständig, Freigabe regelt der Marker
+    const pick = o => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== undefined && (k.startsWith("u") ? units.some(u => "u" + u.unit === k) : listGrades().includes(+k))));
     const pkg = {type: "vokabel-update", v: 2, jahrgang: COHORT, klasse: curGrade(), version: v, created: new Date().toISOString(), markers: pick(S.markers), verbMarkers: pick(S.verbMarkers),
       settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false}, units};
     S.pkgVersion = v; save();
@@ -1450,7 +1574,7 @@ function chooseGrade() {
 }
 (async () => {
   if (!TEACHER) { $('nav [data-tab="data"]').textContent = "Hilfe & Daten"; $('nav [data-tab="reports"]').remove(); }
-  if (TEACHER && !GRADE_SEL) { $("#gradePill").textContent = "Klassenstufe wählen"; return chooseGrade(); }
+  if (TEACHER && !GRADE_SEL) { $("#klLabel").textContent = "Lehrer"; $("#gradePill").textContent = "Klassenstufe wählen"; return chooseGrade(); }
   gradeHeader();
   // Lehrer-Versionen: den veröffentlichten Stand des Jahrgangs übernehmen, falls er neuer ist (z. B. von einer Kollegin)
   if (TEACHER) await checkUpdate(false, true);
