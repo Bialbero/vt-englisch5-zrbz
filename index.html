@@ -181,17 +181,30 @@ const INTERVALS = [2, 4, 7, 14, 30];   // Tage bis zur nächsten Wiederholung je
 
 let mem = null;
 function store(v) { try { if (v === undefined) return localStorage.getItem(KEY); localStorage.setItem(KEY, v); } catch (e) { if (v === undefined) return mem; mem = v; } }
-function fresh() { return { units: [], verbs: [], marker: null, cards: {}, vcards: {}, rel: {}, boost: 1, days: {}, vsess: null, tests: [], tstat: {}, pkgVersion: 0,
+function fresh() { return { units: [], verbs: [], marker: null, cards: {}, vcards: {}, rel: {}, boost: 1, days: {}, vsess: null, tests: [], tstat: {}, pkgVersion: 0, log: {}, lastReport: null,
   settings: { perDay: 20, oldPerDay: 10, updateUrl: "", v: 3, verbStart: "2027-01-01", verbsPerDay: 2, verbMax: 10 }, profile: { name: "" }, reports: {} }; }
 let S;
 try { S = Object.assign(fresh(), JSON.parse(store() || "null") || {}); } catch (e) { S = fresh(); }
 if (!S.units.length) S.units = JSON.parse(JSON.stringify(BUILTIN));
 else for (const u of BUILTIN) { const i = S.units.findIndex(x => x.unit === u.unit); if (i < 0) S.units.push(JSON.parse(JSON.stringify(u))); else if (TEACHER_FILE()) S.units[i] = JSON.parse(JSON.stringify(u)); }
-if (BUILTIN_VERBS.length && (!S.verbs.length || TEACHER_FILE())) S.verbs = JSON.parse(JSON.stringify(BUILTIN_VERBS));
+if (BUILTIN_VERBS.length) S.verbs = JSON.parse(JSON.stringify(BUILTIN_VERBS));   // Verbliste kommt immer aus der App selbst
+if (!S.log) S.log = {};
 if (!S.settings.v) { S.settings.perDay = 20; S.settings.v = 2; }   // Umstellung auf 20 Vokabeln pro Tag
 if (S.settings.v < 3) Object.assign(S.settings, {v: 3, verbStart: "2027-01-01", verbsPerDay: 2, verbMax: 10});
 function TEACHER_FILE() { return !/^https?:$/.test(location.protocol); }   // PC-Version übernimmt neue eingebaute Vokabeln
-function save() { store(JSON.stringify(S)); }
+function save() { syncLog(); store(JSON.stringify(S)); }
+// Tagesliste für den Lernbericht: was wurde an welchem Tag geübt (bleibt dauerhaft, auch wenn alte Tagespläne gelöscht werden)
+const logOf = d => S.log[d] || (S.log[d] = {});
+function syncLog() {
+  if (!S.log) S.log = {};
+  for (const d of Object.keys(S.days || {})) {
+    const P = S.days[d], g = (...gs) => P.items.filter(i => gs.includes(i.grp));
+    const dn = a => a.filter(i => P.done.includes(i.id)).length, fo = (a, val) => a.filter(i => P.first[i.id] === val).length;
+    const V = g("cur", "old"), B = g("verb"), X = g("extra");
+    if (!Object.keys(P.first).length && !dn(X) && !S.log[d]) continue;   // an diesem Tag noch nichts geübt
+    Object.assign(logOf(d), {v: V.length, vd: dn(V), vok: fo(V, true), vbad: fo(V, false), b: B.length, bd: dn(B), bok: fo(B, true), x: dn(X)});
+  }
+}
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -217,6 +230,17 @@ function curUnit() { const p = pool(); return p.length ? p[p.length - 1].unit : 
 function card(id) { return S.cards[id] || (S.cards[id] = {box: 0, due: null, seen: false, lastDir: null, right: 0, wrong: 0, last: null}); }
 function vcard(id) { return S.vcards[id] || (S.vcards[id] = {right: 0, wrong: 0, streak: 0, due: null, last: null, mode: null}); }
 const verbById = id => S.verbs.find(v => v.id === id);
+// Unregelmäßige Verben: Sie starten an dem Tag, an dem die erste Vokabel mit „simple past“ freigegeben wird.
+// Freigeschaltet ist dann jedes Verb, dessen Infinitiv in den freigegebenen Vokabeln steht (Klasse 6: dazu die Verben aus Klasse 5).
+const SIMPLE_PAST = /simple past/i;
+function verbStartDay() { let s = null; for (const e of pool()) if (SIMPLE_PAST.test(e.en)) { const r = S.rel[e.id] || today(); if (!s || r < s) s = r; } return s; }
+function unlockedVerbs() {
+  if (!verbStartDay()) return [];
+  const inf = new Set();
+  for (const e of pool()) { const m = /^\(to\)\s+([a-z]+)/i.exec(e.en); if (m) inf.add(m[1].toLowerCase()); }
+  return S.verbs.filter(v => v.vorjahr || inf.has(v.inf.toLowerCase()));
+}
+const verbsOn = date => { const s = verbStartDay(); return !!(s && date >= s && S.settings.verbsPerDay > 0 && unlockedVerbs().length); };
 // Freigabedatum merken: Vokabeln, die neu in den Lernbereich kommen, gelten 14 Tage als „neu“
 function trackRelease() { const d = today(); let ch = false; for (const e of pool()) if (!S.rel[e.id]) { S.rel[e.id] = d; ch = true; } return ch; }
 const isNewVocab = id => !S.rel[id] || S.rel[id] > addDays(today(), -NEW_DAYS);
@@ -275,7 +299,7 @@ const solutionOf = (e, dir) => dir === "e2d" ? e.de : e.en;
 const hintOf = (e, dir) => dir === "e2d" ? e.enHint : e.deHint;
 
 // ===================================================================== Tagesplan
-function planKey() { return targets().join("/") + "/" + (S.verbs.length && today() >= S.settings.verbStart ? S.settings.verbsPerDay : 0); }
+function planKey() { return targets().join("/") + "/" + (verbsOn(today()) ? S.settings.verbsPerDay : 0); }
 function buildPlan(date) {
   const [N, N2] = targets();
   const p = pool(), cu = curUnit();
@@ -305,15 +329,17 @@ function buildPlan(date) {
     if (Math.abs(diff) <= 1) break;
     if (diff > 0 && it.dir === "e2d") it.dir = "d2e"; else if (diff < 0 && it.dir === "d2e") it.dir = "e2d";
   }
-  // ab dem Startdatum: unregelmäßige Verben dazu (2 zufällige + schwierige von gestern, höchstens 10)
-  if (S.verbs.length && date >= S.settings.verbStart) items.push(...pickVerbs(date, S.settings.verbsPerDay, S.settings.verbMax).map(v => ({id: "verb:" + v.id, verb: v.id, grp: "verb", mode: verbMode(v.id)})));
+  // sobald Verben in den Vokabeln auftauchen: unregelmäßige Verben dazu (2 zufällige + falsche von gestern, höchstens 10)
+  if (verbsOn(date)) items.push(...dailyVerbs(date));
   return {date, marker: S.marker, per: planKey(), items, first: {}, done: [], queue: null};
 }
-// Verben für einen Tag: erst die fälligen (falsch beantworteten), dann zufällig weitere – insgesamt höchstens max
+const dailyVerbs = date => pickVerbs(date, S.settings.verbsPerDay, S.settings.verbMax).map(v => ({id: "verb:" + v.id, verb: v.id, grp: "verb", mode: verbMode(v.id)}));
+// Verben für einen Tag: erst die fälligen (falsch beantworteten), dann zufällig weitere – insgesamt höchstens max; nur freigeschaltete
 function pickVerbs(date, nRandom, max) {
-  const due = S.verbs.filter(v => { const c = vcard(v.id); return c.due && c.due <= date; }).sort((a, b) => vcard(a.id).due.localeCompare(vcard(b.id).due));
+  const list = unlockedVerbs();
+  const due = list.filter(v => { const c = vcard(v.id); return c.due && c.due <= date; }).sort((a, b) => vcard(a.id).due.localeCompare(vcard(b.id).due));
   const out = due.slice(0, Math.max(max - nRandom, 0));
-  const rest = S.verbs.filter(v => !out.includes(v));
+  const rest = list.filter(v => !out.includes(v));
   const w = v => { const c = vcard(v.id); return (c.right ? 1 : 2) * (1 + c.wrong) / (1 + c.streak) * (c.last === date ? 0.1 : 1); };
   out.push(...weightedPick(rest, Math.min(nRandom, max - out.length), w));
   return out;
@@ -327,6 +353,8 @@ function topUp(P) {
     const need = (grp === "cur" ? N : N2) - P.items.filter(i => i.grp === grp).length;
     if (need > 0) { const add = fresh.items.filter(i => i.grp === grp && !have.has(i.id)).slice(0, need); P.items.push(...add); P.queue.push(...add.map(i => i.id)); }
   }
+  // Verben sind heute erst dazugekommen (z. B. neue Freigabe): noch in den laufenden Tag aufnehmen
+  if (verbsOn(P.date) && !P.items.some(i => i.grp === "verb")) { const add = dailyVerbs(P.date); P.items.push(...add); P.queue.push(...add.map(i => i.id)); }
   P.per = planKey();
 }
 function todayPlan() {
@@ -454,14 +482,14 @@ function renderToday() {
   if (inSession && P.queue.length) return renderQuiz(P);
   inSession = false;
   const fin = total && done === total && !P.queue.length;
-  if (!TEACHER && !S.profile.name) return askName(el);
+  if (!TEACHER && !S.profile.name && !S.profile.skip) return askName(el);
   if (!pool().length && !total) {
-    el.innerHTML = `<h2>Deine Vokabeln für heute${!TEACHER ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
+    el.innerHTML = `<h2>Deine Vokabeln für heute${!TEACHER && S.profile.name ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
       <div class="card"><p style="margin:0">${TEACHER ? "Noch sind keine Vokabeln freigegeben. Gib sie im Reiter <b>Vokabelliste</b> frei („bis hier“, „bis Seitenende“ oder „ganzen Abschnitt“)." : "Noch sind keine Vokabeln freigegeben. Sobald deine Lehrkraft die ersten Vokabeln freigibt, erscheinen sie hier automatisch."}</p></div>`;
     return;
   }
   el.innerHTML = `
-    <h2>${fin ? "Geschafft für heute!" : "Deine Vokabeln für heute"}${!TEACHER ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
+    <h2>${fin ? "Geschafft für heute!" : "Deine Vokabeln für heute"}${!TEACHER && S.profile.name ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
     <p class="muted">${deDate(P.date)}</p>
     <div class="stats">
       <div class="stat"><b>${nCur}</b>aus Unit ${curUnit()}</div>
@@ -473,7 +501,8 @@ function renderToday() {
     <div class="bar"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
     ${!total ? `<div class="card"><p>${TEACHER ? "Heute steht nichts an. Lege unter <b>Vokabeln</b> fest, bis zu welcher Vokabel ihr im Unterricht seid." : entries().length ? "Heute steht nichts an." : "Die Vokabeln werden geladen … Bitte mit Internetverbindung öffnen."}</p></div>` :
       fin ? `<div class="card"><p>Super! ${firstBad ? `<b>${firstBad}</b> Vokabel${firstBad > 1 ? "n kommen" : " kommt"} morgen noch einmal dran.` : "Alles beim ersten Versuch richtig."}</p>
-             <div class="row">${!TEACHER ? `<button class="b" id="rep">Bericht senden</button>` : ""}<button class="b sec" id="extra">Freiwillig weiterüben</button></div></div>` :
+             <div class="row">${!TEACHER ? `<button class="b" id="rep">Bericht senden (freiwillig)</button>` : ""}<button class="b sec" id="extra">Freiwillig weiterüben</button></div>
+             ${!TEACHER ? `<p class="muted" style="margin:8px 0 0">${S.lastReport ? `Letzter Bericht am ${deDate(S.lastReport)}. Der nächste enthält jeden Tag seitdem.` : "Der Bericht enthält eine Liste, an welchen Tagen du geübt hast."}</p>` : ""}</div>` :
       `<div class="row"><button class="b" id="start">${done ? "Weiter üben" : "Los geht's"}</button></div>
        <p class="muted" style="margin-top:10px">Falsche Vokabeln kommen so lange wieder, bis sie sitzen. Antworten kannst du tippen oder ins Mikrofon sprechen.</p>`}
     <h3>Mehr üben?</h3>
@@ -584,7 +613,8 @@ function evaluateVerb(fields) {
   if (fields.every(f => !vals[f].trim())) { $("#vf-" + fields[0]).focus(); return; }
   const r = checkVerb(v, it.mode, vals);
   let snap = null;
-  if (P.first[qid] === undefined) { P.first[qid] = r.ok; snap = vschedule(v.id, r.ok, it.mode); }
+  if (P.first[qid] === undefined) { P.first[qid] = r.ok; snap = vschedule(v.id, r.ok, it.mode);
+    if (it.grp === "verbx") { const L = logOf(today()); L.vx = (L.vx || 0) + 1; if (r.ok) L.vxok = (L.vxok || 0) + 1; } }   // freiwillige Verb-Übung mitzählen
   answered = {ok: r.ok, snap};
   requeue(P, qid, r.ok);
   save();
@@ -599,7 +629,8 @@ function evaluateVerb(fields) {
   const ov = $("#override"); if (ov) ov.onclick = () => {
     const i = P.queue.indexOf(qid); if (i >= 0) P.queue.splice(i, 1);
     P.done.push(qid);
-    if (answered.snap) { S.vcards[v.id] = JSON.parse(answered.snap); P.first[qid] = true; vschedule(v.id, true, it.mode); vcard(v.id).ovr = (vcard(v.id).ovr || 0) + 1; }
+    if (answered.snap) { S.vcards[v.id] = JSON.parse(answered.snap); P.first[qid] = true; vschedule(v.id, true, it.mode); vcard(v.id).ovr = (vcard(v.id).ovr || 0) + 1;
+      if (it.grp === "verbx") { const L = logOf(today()); L.vxok = (L.vxok || 0) + 1; } }
     save(); next();
   };
 }
@@ -614,27 +645,34 @@ function renderVerbs() {
   let V = S.vsess && S.vsess.date === d ? S.vsess : null;
   if (verbSession && V && V.queue.length) return renderQuiz(V, VERBS_CTX);
   verbSession = false;
-  const st = S.verbs.map(verbStatus), cnt = k => st.filter(x => x === k).length;
+  const un = unlockedVerbs(), N = un.length, unIds = new Set(un.map(v => v.id));
+  const st = un.map(verbStatus), cnt = k => st.filter(x => x === k).length;
   const fin = V && !V.queue.length;
+  const shown = TEACHER ? S.verbs : un;   // Schüler sehen nur freigeschaltete Verben
+  const L = S.log[d] || {};
   el.innerHTML = `<h2>Unregelmäßige Verben</h2>
-    <p class="muted">Hier werden nur die Verben geübt. Abgefragt wird abwechselnd: Deutsch → alle drei Formen, oder Infinitiv → simple past und past participle.${S.verbs.length && d < S.settings.verbStart ? ` Ab ${deDate(S.settings.verbStart)} kommen außerdem täglich ${S.settings.verbsPerDay} Verben ins Vokabeltraining.` : ""}</p>
+    <p class="muted">Freiwilliges Zusatztraining: Hier übst du nur die Verben. Abgefragt wird abwechselnd Deutsch → alle drei Formen oder Infinitiv → simple past und past participle.
+      ${N ? ` Im täglichen Vokabeltraining kommen außerdem jeden Tag ${S.settings.verbsPerDay} Verben dran (dazu die falschen vom Vortag).` : ""}</p>
+    ${!N ? `<div class="card"><p style="margin:0">Noch sind keine unregelmäßigen Verben freigeschaltet. Sobald in den freigegebenen Vokabeln das erste Verb mit seiner Vergangenheitsform steht (z. B. „(to) tell, simple past: told“), kannst du hier üben – und ab diesem Tag kommen täglich ${S.settings.verbsPerDay} Verben ins Vokabeltraining.</p></div>` : `
     <div class="stats">
-      <div class="stat"><b>${cnt("k")}</b>sicher</div><div class="stat"><b>${cnt("l") + cnt("w")}</b>noch unsicher</div><div class="stat"><b>${cnt("n")}</b>noch nicht geübt</div><div class="stat"><b>${S.verbs.length}</b>Verben insgesamt</div>
+      <div class="stat"><b>${N}</b>Verben freigeschaltet${TEACHER ? ` (von ${S.verbs.length})` : ""}</div><div class="stat"><b>${cnt("k")}</b>sicher</div><div class="stat"><b>${cnt("l") + cnt("w")}</b>noch unsicher</div><div class="stat"><b>${cnt("n")}</b>noch nicht geübt</div>
     </div>
-    ${!S.verbs.length ? `<div class="card"><p>Die Verbliste wird geladen …</p></div>` : `<div class="card">
+    <div class="card">
       ${fin ? `<p><b>Runde geschafft!</b> ${Object.values(V.first).filter(x => !x).length ? `${Object.values(V.first).filter(x => !x).length} Verb(en) kommen morgen noch einmal.` : "Alles beim ersten Versuch richtig."}</p>` : ""}
-      <div class="row">${V && V.queue.length ? `<button class="b" id="vgo">Weiter üben</button>` : `<button class="b" id="v10">10 Verben üben</button><button class="b sec" id="v20">20 Verben üben</button>`}</div>
-      <p class="muted" style="margin-top:8px">Die Auswahl ist zufällig; schwierige Verben kommen häufiger. Falsche Verben kommen in der Runde wieder, bis sie sitzen.</p></div>`}
-    <h3>Alle Verben</h3>
-    <div class="card" style="padding:4px 12px"><div class="scroll"><table class="stack"><thead><tr><th>Infinitiv</th><th>Simple past</th><th>Past participle</th><th>Deutsch</th><th>Stand</th></tr></thead><tbody>
-    ${S.verbs.map((v, i) => `<tr><td data-l="Infinitiv" lang="en"><b>${esc(v.inf)}</b></td><td data-l="Simple past" lang="en">${esc(v.past)}</td><td data-l="Past participle" lang="en">${esc(v.pp)}</td><td data-l="Deutsch">${esc(v.de)}</td><td data-l="Stand">${{n: '<span class="st n">neu</span>', k: '<span class="st k">sicher</span>', l: '<span class="st l">im Lernen</span>', w: '<span class="st w">unsicher</span>'}[st[i]]}</td></tr>`).join("")}
-    </tbody></table></div></div>`;
+      <div class="row">${V && V.queue.length ? `<button class="b" id="vgo">Weiter üben (${V.queue.length} offen)</button><button class="b sec" id="vnew">Neue Runde</button>` :
+        `${N > 10 ? `<button class="b" data-vn="10">10 Verben</button>` : ""}${N > 20 ? `<button class="b" data-vn="20">20 Verben</button>` : ""}<button class="b${N > 10 ? " sec" : ""}" data-vn="${N}">Alle ${N} Verben</button>`}</div>
+      <p class="muted" style="margin-top:8px">Die Auswahl ist zufällig; schwierige Verben kommen häufiger. Falsche Verben kommen in der Runde wieder, bis sie sitzen.${L.vx ? ` Heute freiwillig geübt: <b>${L.vx}</b> Verben, davon ${L.vxok || 0} gleich richtig.` : ""}</p></div>`}
+    <h3>${TEACHER ? "Alle Verben" : "Deine Verben"}</h3>
+    ${shown.length ? `<div class="card" style="padding:4px 12px"><div class="scroll"><table class="stack"><thead><tr><th>Infinitiv</th><th>Simple past</th><th>Past participle</th><th>Deutsch</th><th>Stand</th></tr></thead><tbody>
+    ${shown.map(v => { const on = unIds.has(v.id); return `<tr class="${on ? "" : "later"}"><td data-l="Infinitiv" lang="en"><b>${esc(v.inf)}</b></td><td data-l="Simple past" lang="en">${esc(v.past)}</td><td data-l="Past participle" lang="en">${esc(v.pp)}</td><td data-l="Deutsch">${esc(v.de)}</td><td data-l="Stand">${!on ? '<span class="st n">noch nicht dran</span>' : {n: '<span class="st n">neu</span>', k: '<span class="st k">sicher</span>', l: '<span class="st l">im Lernen</span>', w: '<span class="st w">unsicher</span>'}[verbStatus(v)]}</td></tr>`; }).join("")}
+    </tbody></table></div></div>` : `<p class="muted">Noch keine.</p>`}`;
   const start = n => {
     const vs = pickVerbs(d, n, n).map(v => ({id: "verb:" + v.id + ":" + Math.random().toString(36).slice(2, 6), verb: v.id, grp: "verbx", mode: verbMode(v.id)}));
+    if (!vs.length) return;
     S.vsess = {date: d, items: vs, first: {}, done: [], queue: vs.map(i => i.id)}; verbSession = true; save(); renderVerbs();
   };
-  const b10 = $("#v10"); if (b10) b10.onclick = () => start(10);
-  const b20 = $("#v20"); if (b20) b20.onclick = () => start(20);
+  el.querySelectorAll("[data-vn]").forEach(b => b.onclick = () => start(+b.dataset.vn));
+  const nw = $("#vnew"); if (nw) nw.onclick = () => { S.vsess = null; save(); renderVerbs(); };
   const go = $("#vgo"); if (go) go.onclick = () => { verbSession = true; renderVerbs(); };
 }
 
@@ -679,7 +717,7 @@ function makeVocabTest(unit, n, group, exclude = new Set()) {
   return registerTest({kind: "vocab", unit, n: items.length, items, group});
 }
 function makeVerbTest(group, exclude = new Set()) {
-  const free = S.verbs.filter(v => !exclude.has("verb:" + v.id)), src = free.length >= 10 ? free : S.verbs;
+  const un = unlockedVerbs(), free = un.filter(v => !exclude.has("verb:" + v.id)), src = free.length >= 10 ? free : un;
   const vs = weightedPick(src, Math.min(10, src.length), v => { const c = vcard(v.id), t = S.tstat["verb:" + v.id] || {count: 0}; return (1 + c.wrong) / (1 + c.streak) / (1 + t.count) ** 1.5; });
   const items = vs.map((v, i) => ({verb: v.id, mode: i % 2 ? "i2" : "d3"}));
   return registerTest({kind: "verbs", unit: curUnit(), n: items.length, items, group});
@@ -700,7 +738,7 @@ function renderTest() {
     <h2>Vokabeltest</h2>
     <div class="card">
       <div class="row">
-        <label class="grow">Art<br><select id="tk"><option value="vocab">Vokabeltest</option><option value="verbs">Unregelmäßige Verben (10)</option></select></label>
+        <label class="grow">Art<br><select id="tk"><option value="vocab">Vokabeltest</option><option value="verbs"${unlockedVerbs().length ? "" : " disabled"}>Unregelmäßige Verben (10)${unlockedVerbs().length ? "" : " – noch keine freigeschaltet"}</option></select></label>
         <label class="grow" id="tuL">Unit<br><select id="tu">${units.map(u => `<option value="${u}">Unit ${u}${(S.units.find(x => x.unit === u) || {}).title ? ": " + esc(S.units.find(x => x.unit === u).title) : ""}</option>`).join("")}</select></label>
         <label class="grow" id="tnL">Anzahl<br><select id="tn">${[[10, "10 – aktuelle Unit"], [15, "15 – aktuelle Unit"], [20, "20 – 15 aktuelle + 5 ältere"], [25, "25 – 15 aktuelle + 10 ältere"], [30, "30 – 15 aktuelle + 15 ältere"]].map(([n, l]) => `<option value="${n}">${l}</option>`).join("")}</select></label>
         ${phone ? "" : `<label class="grow" id="t2L">Pro Blatt<br><select id="t2"><option value="ab">zwei Tests: Gruppe A und B</option><option value="same">zweimal derselbe Test</option><option value="one">ein Test</option></select></label>`}
@@ -799,6 +837,7 @@ function renderSolve() {
     });
     if (!t.result) { // falsche Testvokabeln/-verben kommen morgen im Training wieder
       t.result = {ok, of: t.items.length};
+      const L = logOf(today()); (L.t = L.t || []).push([ok, t.items.length, t.kind === "verbs" ? "V" : t.unit]);
       for (const it of wrong) {
         if (it.verb) { const c = vcard(it.verb); c.wrong++; c.streak = 0; c.due = addDays(today(), 1); tstat("verb:" + it.verb).wrong++; }
         else { const c = card(it.id); c.seen = true; c.box = 0; c.due = addDays(today(), 1); tstat(it.id).wrong++; }
@@ -918,7 +957,7 @@ function applyPackage(d, silent) {
     if (d.marker) S.marker = d.marker;
     if (d.settings) { S.settings.perDay = +d.settings.perDay || S.settings.perDay; S.settings.oldPerDay = +d.settings.oldPerDay >= 0 ? +d.settings.oldPerDay : S.settings.oldPerDay;
       if (d.settings.verbStart) S.settings.verbStart = String(d.settings.verbStart); if (d.settings.verbsPerDay >= 0) S.settings.verbsPerDay = +d.settings.verbsPerDay; if (d.settings.verbMax > 0) S.settings.verbMax = +d.settings.verbMax; }
-    if (Array.isArray(d.verbs) && d.verbs.length) S.verbs = d.verbs.filter(v => v && v.id && v.inf && v.past && v.pp);
+    if (Array.isArray(d.verbs) && d.verbs.length && !BUILTIN_VERBS.length) S.verbs = d.verbs.filter(v => v && v.id && v.inf && v.past && v.pp);
     trackRelease();
     S.pkgVersion = Math.max(S.pkgVersion, d.version || 0);
     save(); toast(pool().length ? `Update eingespielt: ${n} Vokabeln, Lernstand bis „${(byId(S.marker) || {}).en || "?"}“.` : "Noch keine Vokabeln freigegeben."); return true;
@@ -957,11 +996,13 @@ function renderData() {
         <label class="grow">zusätzlich aus früheren Units<br><select id="sod">${[0, 6, 10, 16, 20].map(n => `<option value="${n}" ${n === S.settings.oldPerDay ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       </div>
       <div class="row" style="margin-top:10px">
-        <label class="grow">Unregelmäßige Verben im Training ab<br><input type="date" id="svs" value="${esc(S.settings.verbStart)}" style="font:16px Nunito,'Segoe UI',sans-serif;padding:10px;border-radius:12px;border:2px solid var(--line);width:100%;background:var(--card);color:var(--ink)"></label>
         <label class="grow">zufällige Verben pro Tag<br><select id="svp">${[0, 1, 2, 3, 4, 5].map(n => `<option ${n === S.settings.verbsPerDay ? "selected" : ""}>${n}</option>`).join("")}</select></label>
         <label class="grow">höchstens Verben pro Tag (mit Wiederholungen)<br><select id="svm">${[5, 8, 10, 12, 15].map(n => `<option ${n === S.settings.verbMax ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       </div>
-      <p class="muted" style="margin-top:8px">Die Einstellungen werden mit der Update-Datei an die Handys weitergegeben. Ein heute schon begonnenes Training bleibt unverändert.</p>
+      <p style="margin-top:8px">${(() => { const s = verbStartDay(), n = unlockedVerbs().length;
+        return s ? `Unregelmäßige Verben: im Training seit <b>${deDate(s)}</b> · <b>${n}</b> von ${S.verbs.length} freigeschaltet.`
+          : `Unregelmäßige Verben: starten automatisch an dem Tag, an dem die erste Vokabel mit „simple past“ freigegeben wird.`; })()}</p>
+      <p class="muted">Freigeschaltet ist jedes Verb, dessen Infinitiv in den freigegebenen Vokabeln steht${S.verbs.some(v => v.vorjahr) ? " – dazu die Verben aus dem Vorjahr" : ""}. Die Einstellungen werden mit der Update-Datei an die Handys weitergegeben. Ein heute schon begonnenes Training bleibt unverändert.</p>
     </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Mikrofon testen</h3>
       <p class="muted">Prüft, ob die Spracheingabe auf diesem Gerät funktioniert, und zeigt die Ursache, falls nicht.</p>
@@ -976,7 +1017,6 @@ function renderData() {
   diag();
   $("#spd").onchange = () => { S.settings.perDay = +$("#spd").value; save(); toast("Gespeichert: " + S.settings.perDay + " Vokabeln pro Tag."); };
   $("#sod").onchange = () => { S.settings.oldPerDay = +$("#sod").value; save(); toast("Gespeichert."); };
-  $("#svs").onchange = () => { if ($("#svs").value) { S.settings.verbStart = $("#svs").value; save(); toast("Verben ab " + deDate(S.settings.verbStart) + "."); } };
   $("#svp").onchange = () => { S.settings.verbsPerDay = +$("#svp").value; save(); toast("Gespeichert."); };
   $("#svm").onchange = () => { S.settings.verbMax = +$("#svm").value; save(); toast("Gespeichert."); };
   $("#mt").onclick = () => listen("en", $("#mt"), alts => { toast("Erkannt: „" + alts[0] + "“ – das Mikrofon funktioniert."); diag(alts[0]); });
@@ -1012,9 +1052,10 @@ function renderDataStudent() {
       <div class="row"><button class="b sec" id="mt">${MIC} Test starten und „hello“ sagen</button></div>
       <table style="margin-top:10px"><tbody id="diag"></tbody></table>
     </div>
-    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Lernbericht</h3>
-      <p class="muted">Schickt deinen Lernstand per WhatsApp oder E-Mail an deine Lehrkraft bzw. deine Eltern.</p>
+    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Lernbericht (freiwillig)</h3>
+      <p class="muted">Schickt deinen Lernstand per WhatsApp oder E-Mail an deine Lehrkraft bzw. deine Eltern – mit einer Liste aller Tage ${S.lastReport ? `seit dem letzten Bericht (${deDate(S.lastReport)})` : "seit du mit der App übst"}.</p>
       <div class="row"><input type="text" id="pn" class="grow" value="${esc(S.profile.name)}" aria-label="Dein Name" placeholder="Dein Name"><button class="b" id="rep">Bericht senden</button></div>
+      <details style="margin-top:10px"><summary>Vorschau</summary><pre style="white-space:pre-wrap;font:14px/1.45 Nunito,'Segoe UI',sans-serif;margin:8px 0 0">${esc(reportText(buildReport()))}</pre></details>
     </div>
     <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Lernfortschritt sichern</h3>
       <p class="muted">Vor einem Handywechsel sichern und auf dem neuen Handy wieder einspielen.</p>
@@ -1031,17 +1072,41 @@ function renderDataStudent() {
 }
 // ===================================================================== Lernbericht (Schüler → PC)
 function askName(el) {
-  el.innerHTML = `<h2>Willkommen!</h2><div class="card"><p>Wie heißt du? Der Name erscheint in deinem Lernbericht.</p>
-    <form class="row" id="nf"><input type="text" id="nm" class="grow" placeholder="Vorname" autocomplete="given-name" aria-label="Vorname"><button class="b">Los geht's</button></form></div>`;
+  el.innerHTML = `<h2>Willkommen!</h2><div class="card"><p>Wie heißt du? Der Name erscheint nur in deinem Lernbericht – den schickst du freiwillig, wenn du möchtest.</p>
+    <form class="row" id="nf"><input type="text" id="nm" class="grow" placeholder="Vorname" autocomplete="given-name" aria-label="Vorname"><button class="b">Los geht's</button></form>
+    <p style="margin:10px 0 0"><button class="mini" id="nskip">Ohne Namen weiter</button></p></div>`;
   $("#nf").onsubmit = ev => { ev.preventDefault(); const n = $("#nm").value.trim(); if (!n) return; S.profile.name = n; save(); renderToday(); };
+  $("#nskip").onclick = () => { S.profile.skip = true; save(); renderToday(); };
   $("#nm").focus();
 }
 function dayStats() {
-  return Object.keys(S.days).sort().map(d => { const P = S.days[d], b = P.items.filter(i => i.grp !== "extra");
-    return {d, plan: b.length, done: b.filter(i => P.done.includes(i.id)).length, ok: Object.values(P.first).filter(Boolean).length, bad: Object.values(P.first).filter(v => !v).length}; });
+  syncLog();
+  return Object.keys(S.log).sort().slice(-60).map(d => { const L = S.log[d];
+    return {d, plan: (L.v || 0) + (L.b || 0), done: (L.vd || 0) + (L.bd || 0), ok: (L.vok || 0) + (L.bok || 0), bad: L.vbad || 0, any: practiced(L)}; });
+}
+const practiced = L => (L.vd || 0) + (L.bd || 0) + (L.x || 0) + (L.vx || 0) + (L.t || []).length + (L.vok || 0) + (L.vbad || 0) + (L.bok || 0);
+// Tagesliste seit dem letzten Bericht (jeder Tag, auch die ohne Üben)
+function reportLog(from, to) {
+  syncLog();
+  const out = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) { const L = S.log[d] || {}; out.push(Object.assign({d}, L)); }
+  return out;
+}
+const WD = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const wdOf = d => { const [y, m, t] = d.split("-").map(Number); return WD[new Date(y, m - 1, t).getDay()]; };
+function dayLine(L) {
+  const p = [];
+  if (L.v || L.b) {
+    const plan = (L.v || 0) + (L.b || 0), done = (L.vd || 0) + (L.bd || 0);
+    p.push(`Tagestraining ${done}/${plan}${done >= plan ? " ✓" : ""}${L.v ? ` (Vokabeln ${L.vd || 0}/${L.v}, ${L.vok || 0} sofort richtig${L.b ? `; Verben ${L.bd || 0}/${L.b}` : ""})` : ""}`);
+  }
+  if (L.vx) p.push(`freiwillig ${L.vx} Verben (${L.vxok || 0} sofort richtig)`);
+  if (L.x) p.push(`${L.x} Zusatzvokabeln`);
+  for (const t of L.t || []) p.push(`Test ${t[2] === "V" ? "Verben" : "Unit " + t[2]}: ${t[0]}/${t[1]}`);
+  return p.length && practiced(L) ? p.join(" · ") : "nicht geübt";
 }
 function streakOf(days, ref) {   // Tage in Folge mit Training (heute oder gestern endend)
-  const set = new Set(days.filter(x => x.done > 0).map(x => x.d));
+  const set = new Set(days.filter(x => (x.any ?? x.done) > 0).map(x => x.d));
   let d = set.has(ref) ? ref : addDays(ref, -1), n = 0;
   while (set.has(d)) { n++; d = addDays(d, -1); }
   return n;
@@ -1049,8 +1114,13 @@ function streakOf(days, ref) {   // Tage in Folge mit Training (heute oder geste
 function buildReport() {
   const ids = pool().map(e => e.id), cards = {};
   for (const id of ids) { const c = S.cards[id]; if (c && c.seen) cards[id] = [c.box, c.right, c.wrong, c.ovr || 0, c.last]; }
-  return {type: "lernbericht", v: 1, name: S.profile.name || "ohne Namen", created: new Date().toISOString(), today: today(),
-    marker: S.marker, perDay: S.settings.perDay, boost: S.boost, days: dayStats().slice(-60), cards,
+  const t = today(), first = Object.keys(S.log).sort()[0] || t;
+  let since = S.lastReport || first;
+  if (since > t) since = t;
+  if (since < addDays(t, -365)) since = addDays(t, -365);
+  return {type: "lernbericht", v: 2, name: S.profile.name || "ohne Namen", created: new Date().toISOString(), today: t, since, lastReport: S.lastReport,
+    log: reportLog(since, t),
+    marker: S.marker, perDay: S.settings.perDay, boost: S.boost, days: dayStats(), cards,
     vcards: Object.fromEntries(Object.entries(S.vcards).filter(([, c]) => c.right || c.wrong).map(([id, c]) => [id, [c.right, c.wrong, c.streak, c.ovr || 0]])),
     tests: S.tests.filter(t => t.result).slice(-20).map(t => ({no: t.no, d: t.date, u: t.unit, n: t.items.length, ok: t.result.ok}))};
 }
@@ -1058,22 +1128,35 @@ function reportSummary(r) {
   const c = Object.values(r.cards), sure = c.filter(x => x[0] >= 3).length, wrong = c.filter(x => x[0] === 0).length;
   const total = r.marker ? entries().findIndex(e => e.id === r.marker) + 1 : entries().length;
   return {sure, wrong, learning: c.length - sure - wrong, fresh: Math.max(total - c.length, 0), total, streak: streakOf(r.days, r.today),
-    last: (r.days.filter(x => x.done > 0).slice(-1)[0] || {}).d, week: r.days.filter(x => x.done > 0 && x.d > addDays(r.today, -7)).length,
+    last: (r.days.filter(x => (x.any ?? x.done) > 0).slice(-1)[0] || {}).d, week: r.days.filter(x => (x.any ?? x.done) > 0 && x.d > addDays(r.today, -7)).length,
     ovr: c.reduce((s, x) => s + x[3], 0), tests: r.tests,
-    vSure: Object.values(r.vcards || {}).filter(x => x[2] >= 2).length, vBad: Object.values(r.vcards || {}).filter(x => x[1] && x[2] === 0).length, vTot: S.verbs.length};
+    vSure: Object.values(r.vcards || {}).filter(x => x[2] >= 2).length, vBad: Object.values(r.vcards || {}).filter(x => x[1] && x[2] === 0).length, vTot: unlockedVerbs().length};
+}
+// Bericht als lesbarer Text (für WhatsApp/E-Mail): jeder Tag seit dem letzten Bericht
+function reportText(r) {
+  const s = reportSummary(r), log = r.log || [];
+  const nDays = log.filter(practiced).length;
+  return [`Lernbericht ${r.name} – ${deDate(r.since || r.today)} bis ${deDate(r.today)}`,
+    `${nDays} von ${log.length} Tag(en) geübt · ${s.streak} Tag(e) in Folge`,
+    "",
+    ...log.map(L => `${wdOf(L.d)} ${deDate(L.d).slice(0, 6)}: ${dayLine(L)}`),
+    "",
+    `Stand: ${s.sure} von ${s.total} Vokabeln sicher, ${s.learning} im Lernen, ${s.wrong} falsch${s.vTot ? ` · Verben: ${s.vSure} von ${s.vTot} sicher` : ""}`].join("\n");
 }
 async function sendReport() {
-  if (!S.profile.name) { toast("Bitte zuerst deinen Namen eintragen."); return; }
-  const r = buildReport(), s = reportSummary(r);
-  const text = `Lernbericht ${r.name} (${deDate(r.today)}): ${s.sure} von ${s.total} Vokabeln sicher, ${s.learning} im Lernen, ${s.wrong} falsch. ${s.streak} Tag(e) in Folge geübt.`;
+  if (!S.profile.name) { if (TAB !== "data") show("data"); toast("Bitte trage unter „Lernbericht“ deinen Namen ein und tippe dann auf „Bericht senden“."); $("#pn")?.focus(); return; }
+  const r = buildReport(), text = reportText(r);
   const json = JSON.stringify(r);
   const name = `lernbericht-${r.name.replace(/[^\wäöüÄÖÜß-]+/g, "_")}-${r.today}.json`;
+  const sent = msg => { S.lastReport = r.today; save(); toast(msg, 7000); if (TAB) show(TAB); };
   try {
     const file = new File([json], name, {type: "application/json"});
-    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: "Lernbericht", text}); toast("Bericht geteilt."); return; }
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: "Lernbericht", text}); sent("Bericht geteilt."); return; }
+    if (navigator.share) { await navigator.share({title: "Lernbericht", text}); sent("Bericht geteilt."); return; }
   } catch (e) { if (e && e.name === "AbortError") return; }
   download(name, r);
-  toast("Bericht gespeichert. Bitte die Datei per WhatsApp oder E-Mail schicken.", 7000);
+  try { await navigator.clipboard.writeText(text); } catch (e) {}
+  sent("Bericht gespeichert und als Text kopiert. Bitte per WhatsApp oder E-Mail schicken.");
 }
 function renderReports() {
   const el = $("#tab-reports"), list = Object.values(S.reports).sort((a, b) => a.name.localeCompare(b.name));
@@ -1088,7 +1171,11 @@ function renderReports() {
     </tbody></table></div></div><div id="rd"></div>`}`;
   $("#rf").onchange = async () => {
     let n = 0;
-    for (const f of $("#rf").files) { try { const r = JSON.parse(await f.text()); if (r.type === "lernbericht" && r.name) { const old = S.reports[r.name]; if (!old || old.created <= r.created) S.reports[r.name] = r; n++; } } catch (e) {} }
+    for (const f of $("#rf").files) { try { const r = JSON.parse(await f.text()); if (r.type === "lernbericht" && r.name) {
+      const old = S.reports[r.name], newer = !old || old.created <= r.created;
+      // Tageslisten aller Berichte zusammenführen, damit die ganze Übungs-Geschichte sichtbar bleibt
+      const log = {}; for (const x of [...((newer ? old : r) || {}).log || [], ...((newer ? r : old) || {}).log || []]) log[x.d] = x;
+      const keep = newer ? r : old; keep.log = Object.values(log).sort((a, b) => a.d.localeCompare(b.d)); S.reports[r.name] = keep; n++; } } catch (e) {} }
     save(); toast(n ? `${n} Bericht(e) eingelesen.` : "Keine Lernberichte gefunden."); renderReports();
   };
   el.querySelectorAll("[data-r]").forEach(b => b.onclick = () => reportDetail(S.reports[b.dataset.r]));
@@ -1098,12 +1185,16 @@ function reportDetail(r) {
   const secs = [...new Set(upto.map(e => e.unit + "|" + e.section))];
   const bar = (a, b) => `<div class="bar" style="margin:4px 0"><i style="width:${b ? a / b * 100 : 0}%"></i></div>`;
   const hard = Object.entries(r.cards).filter(([, c]) => c[2] > 0).sort((a, b) => b[1][2] - a[1][2] || a[1][0] - b[1][0]).slice(0, 10);
-  const days = []; for (let i = 13; i >= 0; i--) { const d = addDays(r.today, -i), x = r.days.find(y => y.d === d); days.push({d, x}); }
+  const days = []; for (let i = 13; i >= 0; i--) { const d = addDays(r.today, -i), L = (r.log || []).find(y => y.d === d);
+    const x = L ? {plan: (L.v || 0) + (L.b || 0), done: practiced(L) ? Math.max((L.vd || 0) + (L.bd || 0), (L.v || L.b) ? 0 : 1) : 0} : r.days.find(y => y.d === d); days.push({d, x}); }
   $("#rd").innerHTML = `<div class="card" style="margin-top:14px">
     <div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(r.name)} – Bericht vom ${deDate(r.today)}</h3><button class="mini" id="rdel">Bericht entfernen</button></div>
     <h3>Letzte 14 Tage</h3>
     <div style="display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px">${days.map(({d, x}) => `<div title="${deDate(d)}" style="text-align:center;font-size:12px"><div style="height:28px;border-radius:6px;background:${!x || !x.done ? "var(--line)" : x.done >= x.plan ? "var(--ok)" : "var(--orange)"}"></div>${d.slice(8)}</div>`).join("")}</div>
     <p class="muted">grün = Tagesziel geschafft · orange = angefangen · grau = nicht geübt</p>
+    ${r.log && r.log.length ? `<h3>Tagesliste</h3>
+    <p class="muted">Alle eingelesenen Berichte zusammen, ${deDate(r.log[0].d)} bis ${deDate(r.log[r.log.length - 1].d)}: an ${r.log.filter(practiced).length} von ${r.log.length} Tagen geübt.</p>
+    <div class="scroll" style="max-height:420px;overflow:auto"><table><thead><tr><th>Tag</th><th>Geübt</th></tr></thead><tbody>${[...r.log].reverse().map(L => `<tr${practiced(L) ? "" : ' class="later"'}><td style="white-space:nowrap">${wdOf(L.d)} ${deDate(L.d)}</td><td>${esc(dayLine(L))}</td></tr>`).join("")}</tbody></table></div>` : ""}
     <h3>Stand je Abschnitt</h3>
     ${secs.map(k => { const [u, sec] = k.split("|"), es = upto.filter(e => e.unit === +u && e.section === sec), ok = es.filter(e => (r.cards[e.id] || [0])[0] >= 3).length;
       return `<div class="row" style="justify-content:space-between"><span>Unit ${u} · ${esc(secName({section: sec}))}</span><span class="muted">${ok} von ${es.length} sicher</span></div>${bar(ok, es.length)}`; }).join("")}
@@ -1164,7 +1255,7 @@ if (!S.marker && pool().length) S.marker = pool().slice(-1)[0].id;
 trackRelease();
 if (!TEACHER) { $('nav [data-tab="data"]').textContent = "Hilfe & Daten"; $('nav [data-tab="reports"]').remove(); }
 save();
-window.__vt = {check, variants, norm, buildPlan, makeVocabTest, makeVerbTest, viewOf, pool, entries, card, vcard, applyPackage, today, addDays, buildReport, reportSummary, renderReports, schedule, vschedule, checkVerb, targets, state: () => S}; // für Tests
+window.__vt = {check, variants, norm, buildPlan, makeVocabTest, makeVerbTest, viewOf, pool, entries, card, vcard, applyPackage, today, addDays, buildReport, reportSummary, renderReports, schedule, vschedule, checkVerb, targets, unlockedVerbs, verbStartDay, pickVerbs, reportText, todayPlan, state: () => S}; // für Tests
 show("today");
 checkUpdate(false);
 }
