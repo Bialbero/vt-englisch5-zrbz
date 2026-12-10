@@ -824,7 +824,7 @@ function renderVerbs() {
         `${N > 10 ? `<button class="b" data-vn="10">10 Verben</button>` : ""}${N > 20 ? `<button class="b" data-vn="20">20 Verben</button>` : ""}<button class="b${N > 10 ? " sec" : ""}" data-vn="${N}">Alle ${N} Verben</button>`}</div>
       <p class="muted" style="margin-top:8px">Die Auswahl ist zufällig; schwierige Verben kommen häufiger. Falsche Verben kommen in der Runde wieder, bis sie sitzen.${L.vx ? ` Heute freiwillig geübt: <b>${L.vx}</b> Verben, davon ${L.vxok || 0} gleich richtig.` : ""}</p></div>`}
     <h3>${TEACHER ? "Verben freigeben" : "Deine Verben"}</h3>
-    ${TEACHER ? `<p>Gib frei, was im Unterricht dran war: <b>„bis hier“</b> beim letzten besprochenen Verb (Reihenfolge wie im Buch). Auch die Verblisten früherer Klassenstufen lassen sich freigeben. Danach unter Daten &amp; Updates die Update-Datei erstellen.</p>
+    ${TEACHER ? `<p>Gib frei, was im Unterricht dran war: <b>„bis hier“</b> beim letzten besprochenen Verb (Reihenfolge wie im Buch). Auch die Verblisten früherer Klassenstufen lassen sich freigeben. Danach unter Daten &amp; Updates „Veröffentlichen“.</p>
       ${gradeTabs(verbGrades(), VLG, "vlg")}
       <div class="row" style="margin-bottom:10px"><span class="muted grow">Verbliste Klasse ${VLG}: ${vMark(VLG) === NONE ? "keine Verben freigegeben." : manualVerbs(VLG) ? `${relV.length} von ${VL.length} Verben freigegeben.` : `automatisch – jedes Verb, das in den freigegebenen Vokabeln vorkommt (${relV.length}).`}${activeGrades().includes(VLG) ? "" : " <b>Wird zurzeit nicht abgefragt</b> (frühere Klassenstufen sind unter Daten &amp; Updates ausgeschaltet)."}</span>
         <button class="mini" id="vauto">automatisch nach Vokabelliste</button><button class="mini" id="vnone">keine freigeben</button></div>` : ""}
@@ -836,7 +836,7 @@ function renderVerbs() {
   const vText = m => m === NONE ? "keine Verben" : m ? (() => { const i = VL.findIndex(v => v.id === m); return i >= 0 ? `bis „(to) ${VL[i].inf}“ (${i + 1} Verben)` : "automatisch"; })() : "automatisch nach Vokabelliste";
   const setVM = async (m, msg) => {
     if (!await confirmRelease(`Verbliste Klasse ${VLG}: ${msg}`, `Bisher: ${vText(vMark(VLG))} · neu: ${vText(m)}`)) return;
-    const y = scrollY; S.verbMarkers[VLG] = m; save(); renderVerbs(); unitPill(); scrollTo(0, y); toast(`Verbliste Klasse ${VLG}: ${vText(m)}. Für die Handys: Daten & Updates → Update-Datei erstellen.`, 6000); };
+    const y = scrollY; S.verbMarkers[VLG] = m; save(); renderVerbs(); unitPill(); scrollTo(0, y); toast(`Verbliste Klasse ${VLG}: ${vText(m)}. Für die Handys: Daten & Updates → Veröffentlichen.`, 6000); };
   el.querySelectorAll("[data-vm]").forEach(b => b.onclick = () => { const i = VL.findIndex(v => v.id === b.dataset.vm); setVM(VL[i].id, `freigeben bis „(to) ${VL[i].inf}“`); });
   el.querySelectorAll("[data-vlg]").forEach(b => b.onclick = () => { VLG = +b.dataset.vlg; renderVerbs(); });
   const va = $("#vauto"); if (va) va.onclick = () => setVM(null, "automatisch nach der Vokabelliste freigeben");
@@ -1115,7 +1115,7 @@ function renderList() {
       const ne = byId(b.dataset.m), all = gradeAll(LG);
       if (!await confirmRelease(`Buchliste Klasse ${LG}: freigeben bis „${ne.en}“ (${uName(ne.unit, true)} · ${secName(ne)} · S. ${ne.page})`, `Bisher: ${relText(all, S.markers[LG])} · neu: ${relText(all, ne.id)}`)) return;
       const y = scrollY; S.markers[LG] = b.dataset.m; trackRelease(); save();
-      const e = byId(S.markers[LG]); toast(`Klasse ${LG}: freigegeben bis „${e.en}“ (${uName(e.unit, true)} · ${secName(e)} · S. ${e.page}). Für die Handys: Daten & Updates → Update-Datei erstellen.`, 6000);
+      const e = byId(S.markers[LG]); toast(`Klasse ${LG}: freigegeben bis „${e.en}“ (${uName(e.unit, true)} · ${secName(e)} · S. ${e.page}). Für die Handys: Daten & Updates → Veröffentlichen.`, 6000);
       renderList(); unitPill(); scrollTo(0, y);
     });
   };
@@ -1175,7 +1175,7 @@ function renderCustom(lgs) {
     const ents = p.items.map((e, i) => ({id: `e${unit}-${String(i + 1).padStart(3, "0")}`, section: e.section, page: 0, en: e.en, de: e.de, ex: e.ex}));
     S.units.push({unit, grade: g, title, custom: true, created: today(), entries: ents});
     S.markers["u" + unit] = ents[ents.length - 1].id; trackRelease(); save(); renderList(); unitPill();
-    toast(`Liste „${title}“ angelegt und freigegeben. Für die Handys: Daten & Updates → Update-Datei erstellen.`, 6000);
+    toast(`Liste „${title}“ angelegt und freigegeben. Für die Handys: Daten & Updates → Veröffentlichen.`, 6000);
   };
   const setCM = async (u, m, what) => {
     const all = unitAll(u);
@@ -1211,7 +1211,7 @@ async function importHandover(d) {
   if (d.settings) Object.assign(S.settings, d.settings);
   if (Array.isArray(d.contacts)) S.contacts = mergeContacts(S.contacts, d.contacts.filter(c => !ownContact() || c.id !== ownContact().id));
   for (const [n, r] of Object.entries(d.reports || {})) { const o = S.reports[n]; if (!o || o.created <= r.created) S.reports[n] = r; }
-  trackRelease(); save(); toast(`Übergabe übernommen – ${releaseSummary()}. Für die Handys: Update-Datei erstellen.`, 8000); return true;
+  trackRelease(); save(); toast(`Übergabe übernommen – ${releaseSummary()}. Für die Handys: Daten & Updates → Veröffentlichen.`, 8000); return true;
 }
 // ===================================================================== Daten & Updates
 // Units einspielen. Listen von Claude (unitNN.json) haben Unit 1, 2 … und IDs ohne Klassenstufe: dann gilt Klassenstufe g.
@@ -1411,7 +1411,7 @@ function renderData() {
     if (c.signal && !validSignal(c.signal)) { toast("Der Signal-Link muss mit https://signal.me/# beginnen (in Signal unter Profil → Benutzername → Link)."); return; }
     if (c.whatsapp && waNum(c.whatsapp).length < 8) { toast("Die WhatsApp-Nummer sieht nicht gültig aus (mit Ländervorwahl, z. B. +49 …)."); return; }
     if (!await ask(`Kontakt für Lernberichte speichern?\n\n${c.name}: ${channelsOf(c)}\n\nEr ist nach der nächsten Update-Datei für die Schüler sichtbar (geöffnet: Klasse ${curGrade()}, Jahrgang ${COHORT}; gilt auch für andere Klassenstufen auf diesem Gerät).${c.whatsapp ? "\n\nHinweis: Die WhatsApp-Nummer sehen alle Schüler." : ""}`)) return;
-    lsSet(OWN_KEY, JSON.stringify(c)); renderData(); toast("Kontakt gespeichert. Für die Handys: Update-Datei erstellen.", 6000);
+    lsSet(OWN_KEY, JSON.stringify(c)); renderData(); toast("Kontakt gespeichert. Für die Handys: Daten & Updates → Veröffentlichen.", 6000);
   };
   const ko = $("#koff"); if (ko) ko.onclick = async () => { if (!await ask("Deinen Kontakt nicht mehr anbieten? Die Schüler sehen ihn nach der nächsten Update-Datei nicht mehr.")) return;
     lsSet(OWN_KEY, JSON.stringify(Object.assign(ownContact() || {}, {removed: true, t: Date.now()}))); renderData(); };
