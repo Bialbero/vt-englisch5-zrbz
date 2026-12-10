@@ -1363,8 +1363,11 @@ function renderData() {
     const pkg = {type: "vokabel-update", v: 2, jahrgang: COHORT, klasse: curGrade(), version: v, created: new Date().toISOString(), markers: pick(S.markers), verbMarkers: pick(S.verbMarkers),
       settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false}, units, contacts: pubContacts()};
     S.pkgVersion = v; save();
-    const txt = download(`vokabel-update-jahrgang${COHORT}.json`, pkg);
-    $("#pkt").innerHTML = `<p class="muted" style="margin-top:10px">Falls kein Download startet: Text kopieren und auf dem Handy unter „Text einfügen“ übernehmen.</p><button class="b sec" id="cp">Text kopieren</button>`;
+    // Dateiname genau so, wie ihn die Handys auf GitHub suchen – Kollegen können die Datei ohne Umbenennen hochladen
+    const txt = download("vokabel-update.json", pkg);
+    const gm = (JG && JG.url || "").match(/^https:\/\/([^.\/]+)\.github\.io\/([^\/]+)\//);
+    const upUrl = gm ? `https://github.com/${gm[1]}/${gm[2]}/upload/main` : "";
+    $("#pkt").innerHTML = `${upUrl ? `<p style="margin-top:10px">Gespeichert als <b>vokabel-update.json</b> (Jahrgang ${COHORT}). Zum Veröffentlichen auf GitHub: <a href="${upUrl}" target="_blank" rel="noopener">Hochladen-Seite des Jahrgangs ${COHORT} öffnen</a>, die Datei hineinziehen, „Commit changes“. Heißt die Datei im Download-Ordner „vokabel-update (1).json“, vorher die alte löschen und die neue umbenennen.</p>` : ""}<p class="muted" style="margin-top:10px">Falls kein Download startet: Text kopieren und auf dem Handy unter „Text einfügen“ übernehmen.</p><button class="b sec" id="cp">Text kopieren</button>`;
     $("#cp").onclick = async () => { try { await navigator.clipboard.writeText(txt); toast("Kopiert."); } catch (e) { toast("Kopieren nicht möglich."); } };
   };
   $("#bk").onclick = () => { const txt = download(`vokabeltrainer-sicherung-${TEACHER ? "klasse" + curGrade() + "-" : ""}${today()}.json`, {type: "fortschritt", state: S});
