@@ -30752,7 +30752,7 @@ const KEY = TEACHER ? "vt-lehrer-jahrgang-" + (COHORT || "x") : "";
 let mem = null;
 function store(v) { try { if (v === undefined) return localStorage.getItem(KEY); localStorage.setItem(KEY, v); } catch (e) { if (v === undefined) return mem; mem = v; } }
 function fresh() { return { idv: 2, units: [], markers: {}, verbMarkers: {}, cards: {}, vcards: {}, rel: {}, boost: 1, days: {}, vsess: null, tests: [], tstat: {}, pkgVersion: 0, log: {}, lastReport: null,
-  settings: { perDay: 20, oldPerDay: 10, updateUrl: "", v: 3, verbsPerDay: 2, verbMax: 10, includePast: true }, profile: { name: "" }, reports: {}, contacts: [], myTeacher: null }; }
+  settings: { perDay: 20, oldPerDay: 10, updateUrl: "", v: 3, verbsPerDay: 2, verbMax: 10, includePast: true }, profile: { name: "" }, reports: {}, contacts: [], myTeacher: null, focus: null, xopt: {scope: "unit", weak: false} }; }
 
 // Übernahme alter Lernstände (eine App je Klasse, IDs ohne Klassenstufe) in das neue Format
 function migrate(s, g, keepVersion) {
@@ -30819,7 +30819,8 @@ function syncLog() {
     const dn = a => a.filter(i => P.done.includes(i.id)).length, fo = (a, val) => a.filter(i => P.first[i.id] === val).length;
     const V = g("cur", "old"), B = g("verb"), X = g("extra");
     if (!Object.keys(P.first).length && !dn(X) && !S.log[d]) continue;   // an diesem Tag noch nichts geübt
-    Object.assign(logOf(d), {v: V.length, vd: dn(V), vok: fo(V, true), vbad: fo(V, false), b: B.length, bd: dn(B), bok: fo(B, true), x: dn(X)});
+    const R = g("rep");                                                     // zusätzliche Wiederholungen im Schwerpunkt
+    Object.assign(logOf(d), {v: V.length + R.length, vd: dn(V) + dn(R), vok: fo(V, true), vbad: fo(V, false), b: B.length, bd: dn(B), bok: fo(B, true), x: dn(X)});
   }
 }
 
@@ -30959,10 +30960,62 @@ const solutionOf = (e, dir) => dir === "e2d" ? e.de : e.en;
 const hintOf = (e, dir) => dir === "e2d" ? e.enHint : e.deHint;
 
 // ===================================================================== Tagesplan
-function planKey() { return targets().join("/") + "/" + (verbsOn(today()) ? S.settings.verbsPerDay : 0); }
+// Schwerpunkt der Lehrkraft: 3 Tage lang besteht das Tagestraining vor allem aus den neuen Vokabeln, danach wieder normal.
+const ROUND = 50, FOCUS_DAYS = 3;
+const focusOn = (d = today()) => !!(S.focus && S.focus.from <= d && d <= S.focus.until);
+const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// „Letzte Unit“: alle freigegebenen Vokabeln der neuesten Unit, aufgefüllt auf 50 mit den letzten Vokabeln davor (gleiche Klassenstufe)
+function unitSet() {
+  const u = curUnit(), book = pool().filter(e => !e.custom && e.grade === uGrade(u));
+  const cur = book.filter(e => e.unit === u), before = book.filter(e => e.unit < u), need = ROUND - cur.length;
+  return need > 0 ? [...before.slice(-need), ...cur] : cur;
+}
+// „Nicht gekonnt“: schon falsch beantwortet und noch nicht sicher – bis sie dreimal hintereinander freiwillig richtig war
+function isWeak(id) { const c = S.cards[id]; return !!c && (!!c.xw || (c.wrong > 0 && c.box < 3 && (c.xs || 0) < 3)); }
+// n Fragen aus einer Liste: reicht sie nicht, kommen die Vokabeln mehrmals (jeder Durchgang in der anderen Richtung)
+function makeRound(list, n) {
+  const out = [], base = new Map(); let flip = false;
+  for (const e of list) { const c = card(e.id), last = c.xd || (c.seen ? c.lastDir : null); base.set(e.id, last ? (last === "e2d" ? "d2e" : "e2d") : (flip = !flip) ? "e2d" : "d2e"); }
+  for (let p = 0; list.length && out.length < n; p++) {
+    const l = p ? shuffle(list) : list;
+    if (p && l.length > 1 && l[0].id === out[out.length - 1].id) l.push(l.shift());
+    for (const e of l) { if (out.length >= n) break; const d = base.get(e.id); out.push({id: e.id, unit: e.unit, pass: p, dir: p % 2 ? (d === "e2d" ? "d2e" : "e2d") : d}); }
+  }
+  return out;
+}
+// Tagestraining im Schwerpunkt: nicht gekonnte, dann neue (zuletzt freigegebene zuerst), dann am längsten nicht geübte
+function focusItems() {
+  const set = unitSet(), u = curUnit(), seen = e => card(e.id).seen, pick = [];
+  const add = l => { for (const e of l) if (pick.length < ROUND && !pick.includes(e)) pick.push(e); };
+  add(set.filter(e => e.unit === u && isWeak(e.id)));
+  add(set.filter(e => e.unit === u && !seen(e)).reverse());
+  add(set.filter(e => isWeak(e.id)));
+  add([...set].sort((a, b) => (b.unit === u) - (a.unit === u) || (card(a.id).last || "").localeCompare(card(b.id).last || "")));
+  return makeRound(shuffle(pick), ROUND).map(x => x.pass ? {id: `${x.id}#r${x.pass}`, real: x.id, grp: "rep", dir: x.dir} : {id: x.id, grp: x.unit === u ? "cur" : "old", dir: x.dir});
+}
+// Freiwillige Runde: scope "unit" = letzte Unit, "all" = alle freigegebenen (je 50, am längsten nicht geübte zuerst); weak = nur nicht gekonnte
+function extraList(scope, weak) { const l = scope === "unit" ? unitSet() : pool(); return weak ? l.filter(e => isWeak(e.id)) : l; }
+function extraRound(scope, weak) {
+  let l = shuffle(extraList(scope, weak));
+  if (scope === "all" || weak) l = l.sort((a, b) => (card(a.id).xl || 0) - (card(b.id).xl || 0)).slice(0, ROUND);
+  const n = weak ? Math.min(ROUND, l.length * 2) : scope === "unit" ? Math.max(ROUND, l.length) : l.length;
+  return makeRound(l, Math.max(n, l.length));
+}
+// freiwillige Antwort merken (verändert den normalen Wiederholungsplan nicht)
+function trackExtra(id, dir, ok) {
+  const c = card(id), snap = JSON.stringify(c);
+  c.xl = Date.now(); c.xd = dir;
+  if (ok) { c.xs = (c.xs || 0) + 1; if (c.xs >= 3) delete c.xw; } else { c.xs = 0; c.xw = 1; }
+  return snap;
+}
+function planKey() { return (focusOn() ? "F" + S.focus.from + "/" : "") + targets().join("/") + "/" + (verbsOn(today()) ? S.settings.verbsPerDay : 0); }
 function buildPlan(date) {
   const [N, N2] = targets();
   const p = pool(), cu = curUnit();
+  if (focusOn(date) && unitSet().length) {
+    const items = focusItems(); if (verbsOn(date)) items.push(...dailyVerbs(date));
+    return {date, marker: mkKey(), per: planKey(), items, first: {}, done: [], queue: null};
+  }
   const cur = p.filter(e => e.unit === cu), old = p.filter(e => e.unit < cu || e.custom);
   const isDue = e => { const c = card(e.id); return c.seen && c.due && c.due <= date; };
   const byDue = (a, b) => (card(a.id).due || "").localeCompare(card(b.id).due || "") || card(a.id).box - card(b.id).box;
@@ -31018,7 +31071,13 @@ const verbMode = id => { const c = vcard(id); return c.mode ? (c.mode === "d3" ?
 function topUp(P) {
   const fresh = buildPlan(P.date), have = new Set(P.items.map(i => i.real || i.id));
   const [N, N2] = targets();
-  for (const grp of ["cur", "old"]) {
+  P.queue = (P.queue || []).filter(q => !P.items.some(i => i.id === q && i.grp === "extra"));   // Pflicht geht vor freiwilliger Runde
+  if (focusOn(P.date)) {          // Schwerpunkt kam während des Tages: auf 50 Vokabel-Fragen ergänzen
+    const ids = new Set(P.items.map(i => i.id)), need = ROUND - P.items.filter(i => ["cur", "old", "rep"].includes(i.grp)).length;
+    const isNew = i => i.grp === "cur" && !card(i.id).seen;
+    const add = fresh.items.filter(i => i.grp !== "verb" && !ids.has(i.id)).sort((a, b) => isNew(b) - isNew(a)).slice(0, Math.max(need, 0));   // neue zuerst
+    P.items.push(...add); P.queue.push(...add.map(i => i.id));
+  } else for (const grp of ["cur", "old"]) {
     const need = (grp === "cur" ? N : N2) - P.items.filter(i => i.grp === grp).length;
     if (need > 0) { const add = fresh.items.filter(i => i.grp === grp && !have.has(i.id)).slice(0, need); P.items.push(...add); P.queue.push(...add.map(i => i.id)); }
   }
@@ -31030,8 +31089,8 @@ function todayPlan() {
   const d = today();
   let P = S.days[d];
   const started = P && Object.keys(P.first).length;
-  if (!P || (!started && (P.marker !== mkKey() || P.per !== planKey() || P.items.some(i => !i.verb && !byId(i.id))))) { P = S.days[d] = buildPlan(d); save(); }
-  else if (started && P.per !== planKey() && (P.marker === mkKey() || P.marker === undefined)) { topUp(P); save(); }
+  if (!P || (!started && (P.marker !== mkKey() || P.per !== planKey() || P.items.some(i => !i.verb && !byId(i.real || i.id))))) { P = S.days[d] = buildPlan(d); save(); }
+  else if (started && P.per !== planKey() && (P.marker === mkKey() || P.marker === undefined || focusOn())) { if (!P.queue) P.queue = P.items.filter(i => !P.done.includes(i.id)).map(i => i.id); topUp(P); save(); }
   if (!P.queue) P.queue = P.items.filter(i => !P.done.includes(i.id)).map(i => i.id);
   // alte Tagespläne aufräumen (nur 60 Tage behalten)
   for (const k of Object.keys(S.days)) if (k < addDays(d, -60)) delete S.days[k];
@@ -31040,7 +31099,7 @@ function todayPlan() {
 function schedule(id, dir, ok) {
   const c = card(id), d = today();
   const snap = JSON.stringify(c);
-  c.seen = true; c.last = d; c.lastDir = dir;
+  c.seen = true; c.last = d; c.lastDir = dir; c.xd = dir;
   if (ok) {
     c.right++;
     if (c.lapse) {                       // ältere Vokabel nach Fehler: 2 → 4 → 7 → 7 → 7 Tage, dann wieder normal
@@ -31048,7 +31107,7 @@ function schedule(id, dir, ok) {
       if (++c.lapse > LAPSE.length) { c.lapse = 0; c.box = 3; }
     } else { c.box = Math.min(c.box + 1, INTERVALS.length); c.due = addDays(d, INTERVALS[c.box - 1]); }
   } else {
-    c.wrong++; c.box = 0; c.due = addDays(d, 1);   // falsch: morgen wieder
+    c.wrong++; c.box = 0; c.xs = 0; c.due = addDays(d, 1);   // falsch: morgen wieder
     c.lapse = isNewVocab(id) ? 0 : 1;              // ältere Vokabeln danach auf dem Fehler-Pfad
   }
   return snap;
@@ -31165,11 +31224,11 @@ function renderToday() {
   const P = todayPlan(), el = $("#tab-today");
   const base = P.items.filter(i => i.grp !== "extra");
   const total = base.length, done = base.filter(i => P.done.includes(i.id)).length;
-  const nCur = base.filter(i => i.grp === "cur").length, nOld = base.filter(i => i.grp === "old").length, nVerb = base.filter(i => i.grp === "verb").length;
+  const nCur = base.filter(i => i.grp === "cur" || (i.grp === "rep" && (byId(i.real) || {}).unit === curUnit())).length, nOld = base.filter(i => i.grp === "old" || (i.grp === "rep" && (byId(i.real) || {}).unit !== curUnit())).length, nVerb = base.filter(i => i.grp === "verb").length;
   const firstOk = Object.values(P.first).filter(Boolean).length, firstBad = Object.values(P.first).filter(v => !v).length;
   if (inSession && P.queue.length) return renderQuiz(P);
   inSession = false;
-  const fin = total && done === total && !P.queue.length;
+  const fin = total && done === total, openX = fin ? P.queue.length : 0;   // openX: angefangene freiwillige Runde
   if (!TEACHER && !S.profile.name && !S.profile.skip) return askName(el);
   if (!pool().length && !total) {
     el.innerHTML = `<h2>Deine Vokabeln für heute${!TEACHER && S.profile.name ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
@@ -31179,6 +31238,7 @@ function renderToday() {
   el.innerHTML = `
     <h2>${fin ? "Geschafft für heute!" : "Deine Vokabeln für heute"}${!TEACHER && S.profile.name ? `<span class="muted" style="font-size:15px;font-weight:600"> · ${esc(S.profile.name)}</span>` : ""}</h2>
     <p class="muted">${deDate(P.date)}</p>
+    ${focusOn() ? `<div class="card" style="border-color:var(--orange);margin-bottom:12px"><b>Schwerpunkt: neue Vokabeln aus ${uName(curUnit())}</b><br><span class="muted">${TEACHER ? "Für die Klasse eingeschaltet" : "Deine Lehrkraft möchte, dass ihr diese Vokabeln jetzt besonders übt"} – bis einschließlich ${deDate(S.focus.until)}. Danach geht es normal weiter.</span></div>` : ""}
     <div class="stats">
       <div class="stat"><b>${nCur}</b>aus ${uName(curUnit())}</div>
       <div class="stat"><b>${nOld}</b>aus früheren Units</div>
@@ -31189,21 +31249,45 @@ function renderToday() {
     <div class="bar"><i style="width:${total ? done / total * 100 : 0}%"></i></div>
     ${!total ? `<div class="card"><p>${TEACHER ? "Heute steht nichts an. Lege unter <b>Vokabeln</b> fest, bis zu welcher Vokabel ihr im Unterricht seid." : entries().length ? "Heute steht nichts an." : "Die Vokabeln werden geladen … Bitte mit Internetverbindung öffnen."}</p></div>` :
       fin ? `<div class="card"><p>Super! ${firstBad ? `<b>${firstBad}</b> Vokabel${firstBad > 1 ? "n kommen" : " kommt"} morgen noch einmal dran.` : "Alles beim ersten Versuch richtig."}</p>
-             <div class="row">${!TEACHER ? `<button class="b" id="rep">Bericht senden (freiwillig)</button>` : ""}<button class="b sec" id="extra">Freiwillig weiterüben</button></div>
-             ${!TEACHER ? `<p class="muted" style="margin:8px 0 0">${S.lastReport ? `Letzter Bericht am ${deDate(S.lastReport)}. Der nächste enthält jeden Tag seitdem.` : "Der Bericht enthält eine Liste, an welchen Tagen du geübt hast."}</p>` : ""}</div>` :
+             <div class="row">${!TEACHER ? `<button class="b" id="rep">Bericht senden (freiwillig)</button>` : ""}</div>
+             ${!TEACHER ? `<p class="muted" style="margin:8px 0 0">${S.lastReport ? `Letzter Bericht am ${deDate(S.lastReport)}. Der nächste enthält jeden Tag seitdem.` : "Der Bericht enthält eine Liste, an welchen Tagen du geübt hast."}</p>` : ""}</div>${extraCard(openX)}` :
       `<div class="row"><button class="b" id="start">${done ? "Weiter üben" : "Los geht's"}</button></div>
        <p class="muted" style="margin-top:10px">Falsche Vokabeln kommen so lange wieder, bis sie sitzen. Antworten kannst du tippen oder ins Mikrofon sprechen.</p>`}
-    <h3>Mehr üben?</h3>
+    ${focusOn() ? "" : `<h3>Mehr üben?</h3>
     <div class="card"><div class="seg" role="radiogroup" aria-label="Tagesmenge">${[[1, "Normal"], [1.5, "1,5×"], [2, "2×"]].map(([f, l]) => `<button role="radio" aria-checked="${S.boost === f}" data-boost="${f}">${l}<small>${Math.round(S.settings.perDay * BOOST[f][0])} + ${Math.round(S.settings.oldPerDay * BOOST[f][1])}</small></button>`).join("")}</div>
-      <p class="muted" style="margin:8px 0 0">aktuelle + ältere Vokabeln pro Tag. Freiwillig – gilt ab sofort, auch für den heutigen Tag.</p></div>
+      <p class="muted" style="margin:8px 0 0">aktuelle + ältere Vokabeln pro Tag. Freiwillig – gilt ab sofort, auch für den heutigen Tag.</p></div>`}
     <h3>Dein Stand in ${uName(curUnit())}</h3>${progressTable()}`;
   const s = $("#start"); if (s) s.onclick = () => { inSession = true; renderToday(); };
   const rp = $("#rep"); if (rp) rp.onclick = sendReport;
   el.querySelectorAll("[data-boost]").forEach(b => b.onclick = () => { S.boost = +b.dataset.boost; save(); renderToday(); toast(S.boost === 1 ? "Normale Tagesmenge." : "Mehr üben: " + (S.boost === 1.5 ? "1,5×" : "2×") + " – los geht's!"); });
-  const x = $("#extra"); if (x) x.onclick = () => { // freie Zusatzrunde aus der aktuellen Unit, zählt nicht für den Plan
-    const cur = pool().filter(e => e.unit === curUnit()).sort(() => Math.random() - .5).slice(0, 10);
-    P.items.push(...cur.map(e => ({id: e.id + "#x" + Date.now(), real: e.id, grp: "extra", dir: Math.random() < .5 ? "e2d" : "d2e"})));
-    P.queue = P.items.filter(i => i.grp === "extra" && !P.done.includes(i.id)).map(i => i.id); inSession = true; save(); renderToday(); };
+  bindExtra(el, P);
+}
+// Auswahl für freiwilliges Weiterüben
+function extraCard(open) {
+  const o = S.xopt || (S.xopt = {scope: "unit", weak: false}), nU = extraList("unit", false).length, nA = pool().length, w = extraList(o.scope, true).length;
+  return `<h3>Freiwillig weiterüben</h3><div class="card">
+    ${open ? `<div class="row" style="margin-bottom:12px"><button class="b" id="xgo">Angefangene Runde fortsetzen (${open} offen)</button></div>` : ""}
+    <div class="seg" role="radiogroup" aria-label="Welche Vokabeln" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <button role="radio" aria-checked="${o.scope === "unit"}" data-xs="unit">Letzte Unit<small>${uName(curUnit())} · ${nU} Vokabeln</small></button>
+      <button role="radio" aria-checked="${o.scope === "all"}" data-xs="all">Alle Vokabeln<small>${nA} freigegeben</small></button></div>
+    <label class="row" style="margin-top:12px;cursor:pointer;flex-wrap:nowrap"><input type="checkbox" id="xw" style="width:22px;height:22px;flex:none"${o.weak ? " checked" : ""}><span><b>Nur Vokabeln, die ich noch nicht kann</b> <span class="muted">(${w})</span></span></label>
+    <p class="muted" style="margin:10px 0">${o.weak ? (w ? "Deine nicht gekonnten Vokabeln in beiden Richtungen. Dreimal hintereinander richtig – dann gilt eine Vokabel hier als gekonnt." : o.scope === "unit" && extraList("all", true).length ? `In der letzten Unit kannst du alles. Unter „Alle Vokabeln“ gibt es noch ${extraList("all", true).length}, die du nicht sicher kannst.` : "Super, hier gibt es zurzeit keine nicht gekonnten Vokabeln.")
+      : o.scope === "unit" ? (nU < ROUND ? `Es sind erst ${nU} Vokabeln freigegeben, deshalb kommen sie mehrmals dran (${ROUND} Fragen).` : "Alle bisher freigegebenen Vokabeln der neuesten Unit" + (extraList("unit", false).some(e => e.unit !== curUnit()) ? `, auf ${ROUND} aufgefüllt mit den letzten Vokabeln davor.` : "."))
+      : nA > ROUND ? `Runden mit ${ROUND} Vokabeln. Zuerst kommen die, die du am längsten nicht freiwillig geübt hast – so kommst du nach und nach durch alle.` : "Alle freigegebenen Vokabeln."}</p>
+    <div class="row"><button class="b${open ? " sec" : ""}" id="extra"${o.weak && !w ? " disabled" : ""}>${open ? "Neue Runde starten" : "Runde starten"}</button></div></div>`;
+}
+function bindExtra(el, P) {
+  const x = el.querySelector("#extra"); if (!x) return;
+  const redraw = () => { const y = scrollY; save(); renderToday(); scrollTo(0, y); };
+  el.querySelectorAll("[data-xs]").forEach(b => b.onclick = () => { S.xopt.scope = b.dataset.xs; redraw(); });
+  el.querySelector("#xw").onchange = ev => { S.xopt.weak = ev.target.checked; redraw(); };
+  const go = el.querySelector("#xgo"); if (go) go.onclick = () => { inSession = true; renderToday(); };
+  x.onclick = () => {                      // zählt nicht für den Tagesplan, wohl aber für den Lernbericht
+    const list = extraRound(S.xopt.scope, S.xopt.weak), rnd = Date.now(); if (!list.length) return;
+    P.items = P.items.filter(i => i.grp !== "extra" || P.done.includes(i.id));
+    const items = list.map((q, i) => ({id: `${q.id}#x${rnd}-${i}`, real: q.id, grp: "extra", dir: q.dir, rnd}));
+    P.items.push(...items); P.queue = items.map(i => i.id); inSession = true; save(); renderToday(); scrollTo(0, 0);
+  };
 }
 function progressTable() {
   const cur = pool().filter(e => e.unit === curUnit());
@@ -31220,7 +31304,7 @@ function renderQuiz(P, ctx = DAILY) {
   const el = ctx.el();
   const qid = P.queue[0], {it, e, v} = itemOf(P, qid);
   current = {P, qid, it, e, v, ctx}; answered = null;
-  const same = i => (it.grp === "extra") === (i.grp === "extra");
+  const same = i => it.grp === "extra" ? i.grp === "extra" && i.rnd === it.rnd : i.grp !== "extra";
   const total = P.items.filter(same).length, done = P.items.filter(i => same(i) && P.done.includes(i.id)).length;
   const head = `<div class="row" style="justify-content:space-between"><span class="muted">${done} von ${total} geschafft${P.queue.length > total - done ? " · Wiederholungen" : ""}</span><button class="mini" id="pause">Pause</button></div>
     <div class="bar"><i style="width:${done / total * 100}%"></i></div>`;
@@ -31273,7 +31357,9 @@ function evaluate(val) {
   const r = check(e, it.dir, val);
   const real = it.real || it.id;
   let snap = null;
-  if (it.grp !== "extra" && P.first[qid] === undefined) { P.first[qid] = r.ok; snap = schedule(real, it.dir, r.ok); }
+  const free = it.grp === "extra" || it.grp === "rep";        // freiwillig bzw. Wiederholung am selben Tag: Wiederholungsplan bleibt
+  if (free) { if (!it.tried) { it.tried = 1; snap = trackExtra(real, it.dir, r.ok); } }
+  else if (P.first[qid] === undefined) { P.first[qid] = r.ok; snap = schedule(real, it.dir, r.ok); }
   answered = {ok: r.ok, snap};
   requeue(P, qid, r.ok);
   save();
@@ -31291,7 +31377,8 @@ function evaluate(val) {
     // Antwort doch als richtig werten (Synonym, Tippfehler)
     const i = P.queue.indexOf(qid); if (i >= 0) P.queue.splice(i, 1);
     P.done.push(qid);
-    if (answered.snap && it.grp !== "extra") { S.cards[real] = JSON.parse(answered.snap); P.first[qid] = true; schedule(real, it.dir, true); card(real).ovr = (card(real).ovr || 0) + 1; }
+    if (answered.snap && free) { S.cards[real] = JSON.parse(answered.snap); trackExtra(real, it.dir, true); }
+    else if (answered.snap) { S.cards[real] = JSON.parse(answered.snap); P.first[qid] = true; schedule(real, it.dir, true); card(real).ovr = (card(real).ovr || 0) + 1; }
     save(); next();
   };
 }
@@ -31322,7 +31409,7 @@ function evaluateVerb(fields) {
     save(); next();
   };
 }
-function next() { const c = current.ctx; if (!current.P.queue.length && c === DAILY) inSession = false; c.rerender(); }
+function next() { const c = current.ctx; if (!current.P.queue.length && c === DAILY) { inSession = false; if (current.it.grp === "extra") toast("Runde geschafft – stark!"); } c.rerender(); }
 
 // ===================================================================== Reiter „Verben“
 let verbSession = false, VLG = 0, LG = 0;   // gerade angezeigte Verbliste / Vokabelliste (Klassenstufe)
@@ -31600,7 +31687,7 @@ function renderList() {
   const chip = s => { const r = rel(s), n = s.items.length, cls = r === n ? "full" : r ? "part" : "none";
     return `<a class="chip ${cls}" href="#${s.key}" data-jump="${s.key}"><b>${esc(secName({section: s.name}))}</b> ${pages(s.from, s.to)} · ${r}/${n}</a>`; };
   el.innerHTML = `<h2>Vokabeln – Klasse ${LG}${LG === curGrade() ? "" : " (frühere Klassenstufe)"}</h2>${gradeTabs(lgs, LG, "lg", hasCustom)}
-    ${TEACHER ? `<p>Gib frei, was im Unterricht dran war: <b>„bis hier“</b> bei einer Vokabel, <b>„bis Seitenende“</b> bei einer Seite oder <b>„ganzen Abschnitt“</b> bei Theme, Story usw. Abgefragt wird nur bis zur Freigabe-Grenze. Auch Listen früherer Klassenstufen lassen sich so (nach und nach) freigeben.</p>${LG !== curGrade() && S.settings.includePast === false ? `<p><b>Hinweis:</b> Frühere Klassenstufen werden zurzeit nicht abgefragt (Daten &amp; Updates → Tägliches Training).</p>` : ""}<div class="row" style="margin-bottom:8px"><button class="mini" id="lnone">Freigabe dieser Liste zurücksetzen (nichts freigegeben)</button></div>`
+    ${TEACHER ? `<p>Gib frei, was im Unterricht dran war: <b>„bis hier“</b> bei einer Vokabel, <b>„bis Seitenende“</b> bei einer Seite oder <b>„ganzen Abschnitt“</b> bei Theme, Story usw. Abgefragt wird nur bis zur Freigabe-Grenze. Auch Listen früherer Klassenstufen lassen sich so (nach und nach) freigeben.</p>${LG !== curGrade() && S.settings.includePast === false ? `<p><b>Hinweis:</b> Frühere Klassenstufen werden zurzeit nicht abgefragt (Daten &amp; Updates → Tägliches Training).</p>` : ""}<div class="row" style="margin-bottom:8px"><button class="mini" id="lnone">Freigabe dieser Liste zurücksetzen (nichts freigegeben)</button></div>${LG === curGrade() ? focusCard() : ""}`
       : `<p class="muted">Abgefragt werden alle Vokabeln bis zur Freigabe-Grenze. Den Lernstand legt deine Lehrkraft bzw. deine Eltern fest.</p>`}
     ${TEACHER ? (() => { const tot = all.length, r = mi + 1, nu = units.length;
       return `<div class="stats">
@@ -31653,6 +31740,7 @@ function renderList() {
   };
   $("#q").oninput = draw; draw();
   el.querySelectorAll("[data-lg]").forEach(b => b.onclick = () => { LG = b.dataset.lg === "E" ? "E" : +b.dataset.lg; renderList(); });
+  bindFocus(el);
   const ln = $("#lnone"); if (ln) ln.onclick = async () => { if (await confirmRelease(`Buchliste Klasse ${LG}: Freigabe zurücksetzen (nichts freigegeben)`, `Bisher: ${relText(gradeAll(LG), S.markers[LG])}. Die Schüler üben diese Vokabeln dann nicht mehr (ihr Lernstand bleibt gespeichert).`)) { S.markers[LG] = NONE; save(); renderList(); unitPill(); } };
   el.querySelectorAll("[data-jump]").forEach(a => a.onclick = ev => { ev.preventDefault(); $("#q").value = ""; draw(); document.getElementById(a.dataset.jump)?.scrollIntoView({behavior: "smooth", block: "start"}); });
   $("#toM").onclick = () => { $("#q").value = ""; draw(); ($(".fence") || $("tr.marker"))?.scrollIntoView({behavior: "smooth", block: "center"}); };
@@ -31777,6 +31865,7 @@ function applyPackage(d, silent) {
       // eigene, noch nicht veröffentlichte Listen der Lehrkraft behalten ihre Freigabe
       if (d.markers) S.markers = Object.assign(Object.fromEntries(Object.entries(S.markers).filter(([k]) => k.startsWith("u") && !(k in d.markers) && TEACHER)), d.markers);
       if (d.verbMarkers) S.verbMarkers = Object.assign({}, d.verbMarkers);
+      if ("focus" in d) S.focus = d.focus && /^\d{4}-\d\d-\d\d$/.test(d.focus.from) && /^\d{4}-\d\d-\d\d$/.test(d.focus.until) ? {from: d.focus.from, until: d.focus.until} : null;
       if (Array.isArray(d.contacts)) S.contacts = TEACHER ? mergeContacts(S.contacts, d.contacts.filter(c => !ownContact() || c.id !== ownContact().id)) : d.contacts;
     } else {
       if (!keepBuiltin) { S.units = S.units.filter(u => uGrade(u.unit) !== g0); applyUnits(d.units || [], g0); }
@@ -31814,13 +31903,31 @@ function makePackage() {
   const units = S.units.filter(u => uGrade(u.unit) <= curGrade()).map(u => isCustomUnit(u.unit) ? u : {...u, entries: u.entries.filter(e => rel.has(e.id))}).filter(u => u.entries.length);   // eigene Listen vollständig, Freigabe regelt der Marker
   const pick = o => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== undefined && (k.startsWith("u") ? units.some(u => "u" + u.unit === k) : listGrades().includes(+k))));
   return {type: "vokabel-update", v: 2, jahrgang: COHORT, klasse: curGrade(), version: v, created: new Date().toISOString(), markers: pick(S.markers), verbMarkers: pick(S.verbMarkers),
-    settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false}, units, contacts: pubContacts()};
+    settings: {perDay: S.settings.perDay, oldPerDay: S.settings.oldPerDay, verbsPerDay: S.settings.verbsPerDay, verbMax: S.settings.verbMax, includePast: S.settings.includePast !== false}, units, contacts: pubContacts(), focus: S.focus && S.focus.until >= today() ? S.focus : null};
 }
 function utf8ToB64(txt) { const b = new TextEncoder().encode(txt); let bin = ""; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(bin); }
 function b64ToUtf8(b64) { const bin = atob(String(b64).replace(/\s+/g, "")); return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))); }
-async function publishToGitHub(btn) {
+// Schwerpunkt „neue Vokabeln“: gilt ab heute 3 Tage für den Jahrgang, erlischt auf den Handys von selbst
+const focusCard = () => `<div class="card" style="margin:14px 0${focusOn() ? ";border-color:var(--orange)" : ""}"><h3 style="margin-top:0">Schwerpunkt: neue Vokabeln (${FOCUS_DAYS} Tage)</h3>
+  ${focusOn() ? `<p><b>Eingeschaltet bis einschließlich ${deDate(S.focus.until)}</b> für Klasse ${curGrade()} (${uName(curUnit())}). Danach läuft auf den Handys von selbst wieder das normale Training.</p>
+    <div class="row"><button class="b sec" data-focus="on">Ab heute neu starten</button><button class="b sec" data-focus="off">Vorzeitig beenden</button></div>`
+  : `<p>Nach einer neuen Freigabe: Die Klasse übt ${FOCUS_DAYS} Tage lang vor allem die neuen Vokabeln. Das Tagestraining besteht dann aus ${ROUND} Fragen zur neuesten Unit (aufgefüllt mit den letzten Vokabeln davor; sind es zu wenige, kommen sie mehrmals). Nicht gekonnte und neue kommen zuerst, die Verben bleiben dabei.</p>
+    <div class="row"><button class="b" data-focus="on"${unitSet().length ? "" : " disabled"}>Schwerpunkt einschalten</button></div>`}</div>`;
+function bindFocus(el) {
+  el.querySelectorAll("[data-focus]").forEach(b => b.onclick = async () => {
+    const on = b.dataset.focus === "on", until = addDays(today(), FOCUS_DAYS - 1), key = !!(ghKey() && JG.repo);
+    const how = key ? "Der aktuelle Stand wird dabei gleich für die Schüler veröffentlicht (" + releaseSummary() + ")." : "Danach bitte noch veröffentlichen, damit die Schüler es bekommen.";
+    if (!await ask(on ? `Schwerpunkt „neue Vokabeln“ einschalten?\n\nKlasse ${curGrade()} (Jahrgang ${COHORT}), ${uName(curUnit())}\nHeute bis einschließlich ${deDate(until)}, danach wieder normal.\n\n${how}`
+      : `Schwerpunkt für Klasse ${curGrade()} (Jahrgang ${COHORT}) vorzeitig beenden?\n\n${how}`)) return;
+    S.focus = on ? {from: today(), until} : null; save(); show("data");
+    const p = $("#pub"); ($("#pubCard") || el).scrollIntoView({block: "center"});
+    if (key && p) await publishToGitHub(p, true);
+    else toast((on ? "Schwerpunkt eingeschaltet." : "Schwerpunkt beendet.") + " Jetzt noch veröffentlichen, damit die Schüler es bekommen.", 8000);
+  });
+}
+async function publishToGitHub(btn, noAsk) {
   const key = ghKey(), repo = JG.repo; if (!key || !repo) return;
-  if (!await ask(`Freigabe jetzt für die Schüler veröffentlichen?\n\nKlasse ${curGrade()} (Jahrgang ${COHORT}): ${releaseSummary()}\n\nDie Handys übernehmen den Stand beim nächsten Öffnen.`)) return;
+  if (!noAsk && !await ask(`Freigabe jetzt für die Schüler veröffentlichen?\n\nKlasse ${curGrade()} (Jahrgang ${COHORT}): ${releaseSummary()}\n\nDie Handys übernehmen den Stand beim nächsten Öffnen.`)) return;
   const api = `https://api.github.com/repos/${repo}/contents/vokabel-update.json`;
   const hd = {Authorization: "Bearer " + key, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"};
   const out = $("#pubt"), say = (html, bad) => { if (out) out.innerHTML = `<p style="margin-top:10px${bad ? ";color:var(--bad)" : ""}">${html}</p>`; };
@@ -31869,7 +31976,8 @@ function renderData() {
       <div class="row"><label class="b">Datei wählen<input type="file" id="fi" accept=".json,application/json" hidden></label></div>
       <details style="margin-top:10px"><summary>Stattdessen Text einfügen</summary><textarea id="ta" placeholder="JSON-Text hier einfügen"></textarea><button class="b sec" id="tab" style="margin-top:8px">Übernehmen</button></details>
     </div>
-    <div class="card" style="margin-top:14px"><h3 style="margin-top:0">Für die Schüler veröffentlichen</h3>
+    ${focusCard()}
+    <div class="card" id="pubCard" style="margin-top:14px"><h3 style="margin-top:0">Für die Schüler veröffentlichen</h3>
       <p>Für den Schüler-Jahrgang ${COHORT} (Klasse ${curGrade()}). Enthält die freigegebenen Vokabeln und Verben (<b>${esc(releaseSummary())}</b>), die Einstellungen und die Kontakte. Der Lernfortschritt auf den Handys bleibt erhalten.</p>
       ${JG.repo ? (() => { const k = ghKey(); return k
         ? `<div class="row"><button class="b" id="pub">Veröffentlichen</button></div><div id="pubt"></div>
@@ -31935,6 +32043,7 @@ function renderData() {
   $("#fi").onchange = () => readFile($("#fi"), take);
   $("#tab").onclick = () => { let d; try { d = JSON.parse($("#ta").value); } catch (e) { toast("Der Text ist kein gültiges JSON."); return; } take(d); };
   $("#ho").onclick = exportHandover;
+  bindFocus(el);
   $("#ksave").onclick = async () => {
     const o = ownContact() || {}, c = {id: o.id || "k" + Math.random().toString(36).slice(2, 10), name: $("#kn").value.trim(), email: $("#km").value.trim(), signal: $("#ks").value.trim(), whatsapp: $("#kw").value.trim(), t: Date.now()};
     if (!c.name) { toast("Bitte einen Namen eintragen."); return; }
@@ -32254,7 +32363,7 @@ if (ONLINE) {
 }
 
 // ===================================================================== Start
-window.__vt = {check, variants, norm, buildPlan, makeVocabTest, makeVerbTest, viewOf, pool, entries, card, vcard, applyPackage, today, addDays, buildReport, reportSummary, renderReports, schedule, vschedule, checkVerb, targets, unlockedVerbs, verbStartDay, pickVerbs, reportText, todayPlan, curGrade, released, activeGrades, releasedVerbs, migrate, state: () => S}; // für Tests
+window.__vt = {check, variants, norm, buildPlan, makeVocabTest, makeVerbTest, viewOf, pool, entries, card, vcard, applyPackage, today, addDays, buildReport, reportSummary, renderReports, schedule, vschedule, checkVerb, targets, unlockedVerbs, verbStartDay, pickVerbs, reportText, todayPlan, unitSet, extraRound, extraList, isWeak, focusOn, makePackage, curGrade, released, activeGrades, releasedVerbs, migrate, state: () => S}; // für Tests
 // Lehrkraft ohne gewählte Klassenstufe: zuerst auswählen
 function chooseGrade() {
   $("nav").hidden = true; $("#unitPill").hidden = true;
